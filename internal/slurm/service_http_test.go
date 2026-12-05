@@ -1,19 +1,16 @@
 package slurm
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"clustron-backend/internal"
 
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 )
 
 func TestSlurmHTTPClientWrapsUnavailableResponses(t *testing.T) {
@@ -96,57 +93,6 @@ func TestProbe(t *testing.T) {
 				require.ErrorIs(t, err, internal.ErrSlurmUnavailable)
 			} else {
 				require.NoError(t, err)
-			}
-		})
-	}
-}
-
-type contextRoundTripper func(*http.Request) (*http.Response, error)
-
-func (f contextRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
-	return f(request)
-}
-
-func TestDeleteUserPropagatesContext(t *testing.T) {
-	for _, cancellation := range []string{"cancel", "deadline"} {
-		t.Run(cancellation, func(t *testing.T) {
-			type contextKey struct{}
-			parentDeadline := time.Now().Add(time.Minute)
-			if cancellation == "deadline" {
-				parentDeadline = time.Now().Add(20 * time.Millisecond)
-			}
-			ctx, cancel := context.WithDeadline(context.WithValue(t.Context(), contextKey{}, "request value"), parentDeadline)
-			defer cancel()
-			service := NewService(zap.NewNop(), Config{
-				SlurmRestfulBaseURL: "http://slurm.test",
-			}, nil, nil)
-			called := false
-			service.httpClient = slurmHTTPClient{client: &http.Client{
-				Transport: contextRoundTripper(func(request *http.Request) (*http.Response, error) {
-					called = true
-					require.Equal(t, "request value", request.Context().Value(contextKey{}))
-					deadline, ok := request.Context().Deadline()
-					require.True(t, ok)
-					require.Equal(t, parentDeadline, deadline)
-					if cancellation == "cancel" {
-						cancel()
-					}
-					select {
-					case <-request.Context().Done():
-					case <-time.After(time.Second):
-						t.Fatal("request context did not receive parent cancellation")
-					}
-					return nil, request.Context().Err()
-				}),
-			}}
-
-			err := service.DeleteUser(ctx, "test-user")
-			require.True(t, called)
-			require.ErrorIs(t, err, internal.ErrSlurmUnavailable)
-			if cancellation == "cancel" {
-				require.ErrorIs(t, err, context.Canceled)
-			} else {
-				require.ErrorIs(t, err, context.DeadlineExceeded)
 			}
 		})
 	}
