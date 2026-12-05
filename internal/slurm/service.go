@@ -91,23 +91,21 @@ func NewService(logger *zap.Logger, cfg Config, settingStore settingStore, redis
 }
 
 func (s Service) Probe(ctx context.Context) error {
-	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-
 	probeURL := strings.TrimRight(s.slurmRestfulBaseURL, "/")
 	if index := strings.LastIndex(probeURL, "/slurm/"); index >= 0 {
 		probeURL = strings.TrimRight(probeURL[:index], "/")
 	}
 	probeURL += "/openapi/v3"
 
-	request, err := http.NewRequestWithContext(probeCtx, http.MethodGet, probeURL, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 	if err != nil {
 		return internal.WrapSlurmUnavailable(fmt.Errorf("create slurm availability probe request: %w", err))
 	}
 
-	response, err := s.httpClient.Do(request)
+	client := &http.Client{Timeout: 3 * time.Second}
+	response, err := client.Do(request)
 	if err != nil {
-		return fmt.Errorf("slurm REST API availability probe failed: %w", err)
+		return internal.WrapSlurmUnavailable(fmt.Errorf("slurm REST API availability probe failed: %w", err))
 	}
 	defer func() {
 		if err := response.Body.Close(); err != nil {
