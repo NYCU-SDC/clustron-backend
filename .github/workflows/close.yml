@@ -31,10 +31,6 @@ jobs:
               "notify_discord": {
                 "enable": true,
                 "channel": "clustron-activity"
-              },
-              "cleanup_domain": {
-                "enable": true,
-                "name": "api.pr-${{ github.event.pull_request.number }}.clustron.sdc.nycu.club"
               }
             }
           }'
