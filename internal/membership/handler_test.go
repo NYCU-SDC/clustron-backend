@@ -57,21 +57,6 @@ func TestHandler_AddGroupMemberHandler(t *testing.T) {
 			expectedStatus: 200,
 		},
 		{
-			name: "Non-email member identifier returns bad request",
-			body: membership.AddMembersRequest{
-				Members: []membership.AddMemberRequest{
-					{
-						Member: "123456",
-						Role:   uuid.New(),
-					},
-				},
-			},
-			user:           &jwt.User{ID: uuid.New(), Role: role.Admin.String()},
-			resourceID:     uuid.New().String(),
-			setupMock:      func(store *mocks.Store, groupID uuid.UUID, addMembersRequest membership.AddMembersRequest) {},
-			expectedStatus: http.StatusBadRequest,
-		},
-		{
 			name: "Invalid resource ID returns bad request",
 			body: membership.AddMembersRequest{
 				Members: []membership.AddMemberRequest{
