@@ -36,11 +36,11 @@ type UserService interface {
 }
 
 type AddMembersRequest struct {
-	Members []AddMemberRequest `json:"members"`
+	Members []AddMemberRequest `json:"members" validate:"required,min=1,dive"`
 }
 
 type AddMemberRequest struct {
-	Member string    `json:"member"` // email or student id
+	Member string    `json:"member" validate:"required,email"`
 	Role   uuid.UUID `json:"roleId"`
 }
 
