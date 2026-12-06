@@ -22,6 +22,7 @@ type serviceMocks struct {
 	querier     *mocks.Querier
 	ldap        *mocks.LDAPClient
 	settings    *mocks.SettingStore
+	users       *mocks.UserStore
 	localGroups *mocks.LocalGroupStore
 }
 
@@ -30,12 +31,13 @@ func newService() (*systemgroup.Service, serviceMocks) {
 		querier:     new(mocks.Querier),
 		ldap:        new(mocks.LDAPClient),
 		settings:    new(mocks.SettingStore),
+		users:       new(mocks.UserStore),
 		localGroups: new(mocks.LocalGroupStore),
 	}
 	m.localGroups.On("ListLocalGroups", mock.Anything).Return([]ansible.LocalGroup{
 		{ServerName: "node01", Name: "docker", GIDNumber: 999},
 	}, nil)
-	return systemgroup.NewService(zap.NewNop(), m.querier, m.ldap, m.settings, m.localGroups, nil), m
+	return systemgroup.NewService(zap.NewNop(), m.querier, m.ldap, m.settings, m.users, m.localGroups, nil), m
 }
 
 var errQuery = errors.New("query failed")
@@ -55,16 +57,42 @@ func TestService_Register_CompensatesLDAPWhenInsertFails(t *testing.T) {
 func TestService_AddMember_CompensatesLDAPWhenInsertFails(t *testing.T) {
 	svc, m := newService()
 	groupID, userID := uuid.New(), uuid.New()
+	const email = "alice@example.com"
 	m.querier.On("GetByID", mock.Anything, groupID).Return(systemgroup.SystemGroup{ID: groupID, Name: "docker", GidNumber: 999}, nil)
+	m.users.On("GetIdByEmail", mock.Anything, email).Return(userID, nil)
 	m.settings.On("GetLDAPUserInfoByUserID", mock.Anything, userID).Return(setting.LDAPUserInfo{Username: "alice"}, nil)
 	m.ldap.On("AddUserToGroup", "docker", "alice").Return(nil)
 	m.querier.On("AddMember", mock.Anything, systemgroup.AddMemberParams{SystemGroupID: groupID, UserID: userID}).Return(errQuery)
 	m.ldap.On("RemoveUserFromGroup", "docker", "alice").Return(nil)
 
-	err := svc.AddMember(context.Background(), groupID, userID)
+	err := svc.AddMember(context.Background(), groupID, email)
 
 	require.Error(t, err)
 	m.ldap.AssertExpectations(t)
+}
+
+func TestService_AddMember_EmailLookupFailure(t *testing.T) {
+	const email = "missing@example.com"
+	tests := []struct {
+		name      string
+		lookupErr error
+		wantErr   error
+	}{
+		{name: "unknown email", wantErr: handlerutil.ErrNotFound},
+		{name: "user store unavailable", lookupErr: errQuery, wantErr: errQuery},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, m := newService()
+			groupID := uuid.New()
+			m.querier.On("GetByID", mock.Anything, groupID).Return(systemgroup.SystemGroup{ID: groupID, Name: "docker"}, nil)
+			m.users.On("GetIdByEmail", mock.Anything, email).Return(uuid.Nil, tc.lookupErr)
+
+			err := svc.AddMember(context.Background(), groupID, email)
+
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
 }
 
 func TestService_RemoveMember_RestoresRowWhenLDAPFails(t *testing.T) {

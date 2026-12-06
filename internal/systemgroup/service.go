@@ -45,6 +45,11 @@ type SettingStore interface {
 }
 
 //mockery:generate: true
+type UserStore interface {
+	GetIdByEmail(ctx context.Context, email string) (uuid.UUID, error)
+}
+
+//mockery:generate: true
 type LocalGroupStore interface {
 	ListLocalGroups(ctx context.Context) ([]ansible.LocalGroup, error)
 	DiscoverLocalGroupsInBackground(ctx context.Context)
@@ -56,17 +61,19 @@ type Service struct {
 	query           Querier
 	ldapClient      LDAPClient
 	settingStore    SettingStore
+	userStore       UserStore
 	localGroupStore LocalGroupStore
 	denylist        map[string]struct{}
 }
 
-func NewService(logger *zap.Logger, querier Querier, ldapClient LDAPClient, settingStore SettingStore, localGroupStore LocalGroupStore, denylist []string) *Service {
+func NewService(logger *zap.Logger, querier Querier, ldapClient LDAPClient, settingStore SettingStore, userStore UserStore, localGroupStore LocalGroupStore, denylist []string) *Service {
 	return &Service{
 		logger:          logger,
 		tracer:          otel.Tracer("systemgroup/service"),
 		query:           querier,
 		ldapClient:      ldapClient,
 		settingStore:    settingStore,
+		userStore:       userStore,
 		localGroupStore: localGroupStore,
 		denylist:        NewDenylist(denylist),
 	}
@@ -195,7 +202,7 @@ func (s *Service) ListMembers(ctx context.Context, id uuid.UUID) ([]Member, erro
 
 // AddMember adds the LDAP memberUid first and inserts the row as the last saga
 // step, so a failed insert removes a memberUid this call added.
-func (s *Service) AddMember(ctx context.Context, id, userID uuid.UUID) error {
+func (s *Service) AddMember(ctx context.Context, id uuid.UUID, email string) error {
 	traceCtx, span := s.tracer.Start(ctx, "AddMember")
 	defer span.End()
 	logger := logutil.WithContext(traceCtx, s.logger)
@@ -204,6 +211,14 @@ func (s *Service) AddMember(ctx context.Context, id, userID uuid.UUID) error {
 	if err != nil {
 		return databaseutil.WrapDBErrorWithKeyValue(err, "system_groups", "id", id.String(), logger, "get system group")
 	}
+	userID, err := s.userStore.GetIdByEmail(traceCtx, email)
+	if err != nil {
+		return err
+	}
+	if userID == uuid.Nil {
+		return handlerutil.NewNotFoundError("users", "email", email, "no Clustron user has this email")
+	}
+
 	uid, err := s.lookupUID(traceCtx, userID)
 	if err != nil {
 		return err

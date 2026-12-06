@@ -11,6 +11,7 @@ import (
 	"clustron-backend/internal/systemgroup"
 	"clustron-backend/internal/systemgroup/mocks"
 
+	handlerutil "github.com/NYCU-SDC/summer/pkg/handler"
 	"github.com/go-playground/validator/v10"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -94,43 +95,42 @@ func TestHandler_DiscoverHandler(t *testing.T) {
 }
 
 func TestHandler_AddMemberHandler(t *testing.T) {
-	groupID, userID := uuid.New(), uuid.New()
+	groupID := uuid.New()
+	const email = "alice@example.com"
+	tests := []struct {
+		name         string
+		body         string
+		lookUpMember bool
+		err          error
+		status       int
+	}{
+		{name: "missing email", body: `{}`, status: http.StatusBadRequest},
+		{name: "invalid email", body: `{"email":"nope"}`, status: http.StatusBadRequest},
+		{name: "legacy user ID only", body: `{"userId":"123e4567-e89b-12d3-a456-426614174001"}`, status: http.StatusBadRequest},
+		{name: "added", body: `{"email":"alice@example.com"}`, lookUpMember: true, status: http.StatusNoContent},
+		{name: "unknown email", body: `{"email":"alice@example.com"}`, lookUpMember: true, err: handlerutil.ErrNotFound, status: http.StatusNotFound},
+		{name: "user without LDAP account", body: `{"email":"alice@example.com"}`, lookUpMember: true, err: internal.ErrUserHasNoLDAPAccount, status: http.StatusBadRequest},
+	}
 
-	t.Run("invalid user id", func(t *testing.T) {
-		store := new(mocks.Store)
-		r := httptest.NewRequest(http.MethodPost, "/api/systemGroups/x/members", bytes.NewBufferString(`{"userId":"nope"}`))
-		r.SetPathValue("id", groupID.String())
-		w := httptest.NewRecorder()
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := new(mocks.Store)
+			if tc.lookUpMember {
+				store.On("AddMember", mock.Anything, groupID, email).Return(tc.err).Once()
+			}
+			r := httptest.NewRequest(http.MethodPost, "/api/systemGroups/"+groupID.String()+"/members", bytes.NewBufferString(tc.body))
+			r.SetPathValue("id", groupID.String())
+			w := httptest.NewRecorder()
 
-		newHandler(store).AddMemberHandler(w, r)
+			newHandler(store).AddMemberHandler(w, r)
 
-		assert.Equal(t, http.StatusBadRequest, w.Code)
-		store.AssertNotCalled(t, "AddMember", mock.Anything, mock.Anything, mock.Anything)
-	})
-
-	t.Run("added", func(t *testing.T) {
-		store := new(mocks.Store)
-		store.On("AddMember", mock.Anything, groupID, userID).Return(nil)
-		r := httptest.NewRequest(http.MethodPost, "/api/systemGroups/x/members", bytes.NewBufferString(`{"userId":"`+userID.String()+`"}`))
-		r.SetPathValue("id", groupID.String())
-		w := httptest.NewRecorder()
-
-		newHandler(store).AddMemberHandler(w, r)
-
-		assert.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
-	})
-
-	t.Run("user without ldap account", func(t *testing.T) {
-		store := new(mocks.Store)
-		store.On("AddMember", mock.Anything, groupID, userID).Return(internal.ErrUserHasNoLDAPAccount)
-		r := httptest.NewRequest(http.MethodPost, "/api/systemGroups/x/members", bytes.NewBufferString(`{"userId":"`+userID.String()+`"}`))
-		r.SetPathValue("id", groupID.String())
-		w := httptest.NewRecorder()
-
-		newHandler(store).AddMemberHandler(w, r)
-
-		assert.Equal(t, http.StatusBadRequest, w.Code)
-	})
+			assert.Equal(t, tc.status, w.Code, w.Body.String())
+			if tc.status == http.StatusNoContent {
+				assert.Empty(t, w.Body.String())
+			}
+			store.AssertExpectations(t)
+		})
+	}
 }
 
 func TestHandler_RemoveMemberHandler(t *testing.T) {
