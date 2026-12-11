@@ -187,7 +187,7 @@ func TestHandler_UpdatePartitionAllowedGroups(t *testing.T) {
 			expectedStatus: http.StatusNoContent,
 		},
 		{
-			name: "empty list re-opens the partition",
+			name: "empty list closes the partition to everyone but root",
 			body: `[]`,
 			setupMock: func(store *ansiblemocks.Store) {
 				store.On("SetPartitionAllowedGroups", mock.Anything, "gpu", []ansible.AllowedLoginGroupSelection{}).Return(nil)
