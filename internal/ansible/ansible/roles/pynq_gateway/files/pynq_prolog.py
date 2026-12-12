@@ -29,6 +29,8 @@ LOG_PATH = "/var/log/slurm/pynq-prolog.log"
 SCONTROL_TIMEOUT_S = 10
 PROBE_HOST = "127.0.0.1"
 REQUIRED_KEYS = ("partition", "state_dir", "probe_timeout_s")
+# ASCII only: str.isdigit() also accepts e.g. "²", which int() then rejects.
+_NUMBER_RE = re.compile(r"[0-9]+")
 
 
 class ConfigError(Exception):
@@ -54,7 +56,7 @@ def _parse_board(path, lineno, value):
     if len(parts) != 2:
         raise ConfigError("{}:{}: expected '<name> <port>'".format(path, lineno))
     name, port = parts
-    if not port.isdigit() or not 1 <= int(port) <= 65535:
+    if not _NUMBER_RE.fullmatch(port) or not 1 <= int(port) <= 65535:
         raise ConfigError("{}:{}: bad port {!r}".format(path, lineno, port))
     return Board(name, int(port))
 
@@ -72,10 +74,12 @@ def load_config(path):
                 raise ConfigError("{}:{}: expected key=value".format(path, lineno))
             if key in values:
                 raise ConfigError("{}:{}: duplicate {}".format(path, lineno, key))
+            if key not in REQUIRED_KEYS and not key.startswith("board."):
+                raise ConfigError("{}:{}: unknown key {}".format(path, lineno, key))
             values[key] = value
             if key.startswith("board."):
                 idx = key[len("board."):]
-                if not idx.isdigit():
+                if not _NUMBER_RE.fullmatch(idx):
                     raise ConfigError("{}:{}: bad board index in {}".format(path, lineno, key))
                 boards[int(idx)] = _parse_board(path, lineno, value)
     missing = [k for k in REQUIRED_KEYS if k not in values]
@@ -196,7 +200,7 @@ def run(job_id, partition, conf, scontrol, probe, log):
     """
     if partition != conf.partition:
         return
-    if not job_id.isdigit():
+    if not _NUMBER_RE.fullmatch(job_id):
         log("error", "SLURM_JOB_ID is not a number")
         return
     gres_idx = parse_gres_idx(scontrol(job_id))

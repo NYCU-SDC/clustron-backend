@@ -128,6 +128,7 @@ class MainTest(unittest.TestCase):
             "config missing": dict(environ=dict(env, SLURM_JOB_ID="4242"), config=os.path.join(self.dir, "nope")),
             "job id unset": dict(environ=env),
             "job id not a number": dict(environ=dict(env, SLURM_JOB_ID="../x")),
+            "job id with non-ASCII digit": dict(environ=dict(env, SLURM_JOB_ID="4\u00b2")),
             "partition unset": dict(environ={"SLURM_JOB_ID": "4242"}),
             "scontrol hangs": dict(environ=dict(env, SLURM_JOB_ID="4242"), scontrol=hang),
         }

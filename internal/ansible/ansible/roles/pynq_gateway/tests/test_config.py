@@ -48,6 +48,9 @@ class ConfigTest(unittest.TestCase):
             "duplicate key": SAMPLE + "partition=other\n",
             "line without =": SAMPLE + "garbage\n",
             "zero timeout": SAMPLE.replace("probe_timeout_s=5", "probe_timeout_s=0"),
+            "unknown key": SAMPLE + "probe_timeout=3\n",
+            "non-ASCII digit index": SAMPLE.replace("board.0=", "board.\u00b2="),
+            "non-ASCII digit port": SAMPLE.replace("22101", "2210\u00b9"),
         }
         for name, text in cases.items():
             with self.subTest(name):
