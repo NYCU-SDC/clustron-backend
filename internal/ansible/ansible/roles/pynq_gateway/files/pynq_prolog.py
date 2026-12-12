@@ -5,9 +5,13 @@ records the binding for the epilog, and disables the board if it is unreachable.
 
 Standard library only.
 """
+import re
+import socket
+import time
 from dataclasses import dataclass
 
 CONFIG_PATH = "/etc/pynq/pynq.conf"
+PROBE_HOST = "127.0.0.1"
 REQUIRED_KEYS = ("partition", "state_dir", "probe_timeout_s")
 
 
@@ -19,6 +23,12 @@ class ConfigError(Exception):
 class Board:
     name: str
     port: int
+
+
+@dataclass(frozen=True)
+class Job:
+    partition: str
+    gres_idx: list
 
 
 @dataclass(frozen=True)
@@ -68,3 +78,58 @@ def load_config(path):
     if timeout <= 0:
         raise ConfigError("{}: probe_timeout_s must be a positive number".format(path))
     return Config(values["partition"], values["state_dir"], timeout, boards)
+
+
+_PARTITION_RE = re.compile(r"(?:^|\s)Partition=(\S+)", re.M)
+# GRES= on the per-node detail lines of `scontrol show job -d`; the \b keeps
+# JOB_GRES= (no index) out. Value example: gpu:1(IDX:0),pynq:z2:1(IDX:0-1,3)
+_GRES_RE = re.compile(r"\bGRES=(\S*)")
+_PYNQ_IDX_RE = re.compile(r"(?:^|,)pynq(?::[^,(]*)?\(IDX:([0-9,-]*)\)")
+
+
+def _expand_idx(text):
+    result = []
+    for part in filter(None, text.split(",")):
+        lo, _, hi = part.partition("-")
+        result.extend(range(int(lo), int(hi or lo) + 1))
+    return result
+
+
+def parse_job(text):
+    """Partition and assigned pynq GRES indices from `scontrol show job -d` output."""
+    m = _PARTITION_RE.search(text)
+    if not m:
+        raise ValueError("no Partition= in scontrol output")
+    idx = []
+    for gres in _GRES_RE.findall(text):
+        for entry in _PYNQ_IDX_RE.findall(gres):
+            idx.extend(_expand_idx(entry))
+    return Job(m.group(1), idx)
+
+
+def probe_board(port, timeout, host=PROBE_HOST):
+    """None if an SSH server answers on host:port within timeout, else the reason.
+
+    Reading the banner, not just connecting, matters: the reverse tunnel's
+    listener accepts connections even when the board behind it is down.
+    """
+    deadline = time.monotonic() + timeout
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as s:
+            data = b""
+            while len(data) < 4:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return "no SSH banner within {}s".format(timeout)
+                s.settimeout(remaining)
+                chunk = s.recv(256)
+                if not chunk:
+                    break
+                data += chunk
+    except socket.timeout:
+        return "no SSH banner within {}s".format(timeout)
+    except OSError as e:
+        return "connect failed: {}".format(e.strerror or e)
+    if not data.startswith(b"SSH-"):
+        return "no SSH banner (got {!r})".format(data[:32])
+    return None
