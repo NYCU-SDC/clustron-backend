@@ -42,12 +42,6 @@ class Board:
 
 
 @dataclass(frozen=True)
-class Job:
-    partition: str
-    gres_idx: list
-
-
-@dataclass(frozen=True)
 class Config:
     partition: str
     state_dir: str
@@ -96,10 +90,12 @@ def load_config(path):
     return Config(values["partition"], values["state_dir"], timeout, boards)
 
 
-_PARTITION_RE = re.compile(r"(?:^|\s)Partition=(\S+)", re.M)
-# GRES= on the per-node detail lines of `scontrol show job -d`; the \b keeps
-# JOB_GRES= (no index) out. Value example: gpu:1(IDX:0),pynq:z2:1(IDX:0-1,3)
-_GRES_RE = re.compile(r"\bGRES=(\S*)")
+# The per-node detail line of `scontrol show job -d`, e.g.
+#      Nodes=gateway CPU_IDs=0 Mem=0 GRES=pynq:1(IDX:0)
+# Anchored to a whole line because user-controlled fields (JobName, WorkDir,
+# Comment, ...) are printed unescaped and can contain "GRES=...".
+_DETAIL_RE = re.compile(r"^\s+Nodes=\S+ CPU_IDs=\S+ Mem=\S+ GRES=(\S*)$", re.M)
+# One GRES entry list, e.g. gpu:1(IDX:0),pynq:z2:1(IDX:0-1,3)
 _PYNQ_IDX_RE = re.compile(r"(?:^|,)pynq(?::[^,(]*)?\(IDX:([0-9,-]*)\)")
 
 
@@ -111,16 +107,20 @@ def _expand_idx(text):
     return result
 
 
-def parse_job(text):
-    """Partition and assigned pynq GRES indices from `scontrol show job -d` output."""
-    m = _PARTITION_RE.search(text)
-    if not m:
-        raise ValueError("no Partition= in scontrol output")
+def parse_gres_idx(text):
+    """pynq GRES indices from `scontrol show job -d` output of a one-node job.
+
+    Raises ValueError if there is more than one detail line: pynq jobs run on
+    the gateway only, so a second line is either unexpected or forged.
+    """
+    details = _DETAIL_RE.findall(text)
+    if len(details) > 1:
+        raise ValueError("expected one node detail line, got {}".format(len(details)))
     idx = []
-    for gres in _GRES_RE.findall(text):
+    for gres in details:
         for entry in _PYNQ_IDX_RE.findall(gres):
             idx.extend(_expand_idx(entry))
-    return Job(m.group(1), idx)
+    return idx
 
 
 def probe_board(port, timeout, host=PROBE_HOST):
@@ -184,18 +184,22 @@ def _write_atomic(path, text):
         raise
 
 
-def run(job_id, conf, scontrol, probe, log):
-    """Bind job_id to its board; see the module docstring for the files written."""
+def run(job_id, partition, conf, scontrol, probe, log):
+    """Bind job_id to its board; see the module docstring for the files written.
+
+    partition must come from slurmd (SLURM_JOB_PARTITION), not from scontrol
+    output, where a JobName like "x Partition=normal" could fake it.
+    """
+    if partition != conf.partition:
+        return
     if not job_id.isdigit():
         log("error", "SLURM_JOB_ID is not a number")
         return
-    job = parse_job(scontrol(job_id))
-    if job.partition != conf.partition:
+    gres_idx = parse_gres_idx(scontrol(job_id))
+    if len(gres_idx) != 1:
+        log("error", "expected exactly one pynq board", gres_idx=gres_idx)
         return
-    if len(job.gres_idx) != 1:
-        log("error", "expected exactly one pynq board", gres_idx=job.gres_idx)
-        return
-    idx = job.gres_idx[0]
+    idx = gres_idx[0]
     board = conf.boards.get(idx)
     if board is None:
         log("error", "GRES index has no board in the config", idx=idx)
@@ -223,15 +227,16 @@ def main(environ=os.environ, scontrol=_scontrol, probe=probe_board, log_path=LOG
          config_path=CONFIG_PATH):
     """Prolog entry point. Returns 0 whatever happens (see module docstring)."""
     job_id = environ.get("SLURM_JOB_ID", "")
+    partition = environ.get("SLURM_JOB_PARTITION", "")
 
     def log(level, msg, **fields):
         log_event(log_path, level, msg, job=job_id, **fields)
 
     try:
-        if not job_id:
-            log("error", "SLURM_JOB_ID is not set")
+        if not job_id or not partition:
+            log("error", "SLURM_JOB_ID or SLURM_JOB_PARTITION is not set")
             return 0
-        run(job_id, load_config(config_path), scontrol, probe, log)
+        run(job_id, partition, load_config(config_path), scontrol, probe, log)
     except Exception as e:
         log("error", "prolog failed", error="{}: {}".format(type(e).__name__, e))
     return 0

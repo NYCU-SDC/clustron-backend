@@ -41,8 +41,13 @@ class RunTest(unittest.TestCase):
         self.state = os.path.join(tmp.name, "state")
         self.conf = Config("pynq", self.state, 5.0, {0: Board("board01", 22101), 1: Board("board02", 22102)})
 
-    def run_job(self, rec, job_text=JOB_ON_BOARD1, job_id="4242"):
-        run(job_id, self.conf, lambda _id: job_text, rec.probe, rec.log)
+    def run_job(self, rec, job_text=JOB_ON_BOARD1, job_id="4242", partition="pynq"):
+        def scontrol(_id):
+            rec.scontrol_calls += 1
+            return job_text
+
+        rec.scontrol_calls = 0
+        run(job_id, partition, self.conf, scontrol, rec.probe, rec.log)
 
     def path(self, *parts):
         return os.path.join(self.state, *parts)
@@ -69,9 +74,16 @@ class RunTest(unittest.TestCase):
 
     def test_other_partition_does_nothing(self):
         rec = Recorder()
-        self.run_job(rec, job_text=JOB_25_11.replace("Partition=pynq ", "Partition=normal "))
+        self.run_job(rec, partition="normal")
         self.assertFalse(os.path.exists(self.state))
         self.assertEqual(rec.probes, [])
+        self.assertEqual(rec.scontrol_calls, 0)
+
+    def test_partition_comes_from_slurm_env_not_scontrol(self):
+        # A JobName like "x Partition=normal" must not make the prolog skip the job.
+        rec = Recorder()
+        self.run_job(rec, job_text=JOB_ON_BOARD1.replace("JobName=wrap", "JobName=x Partition=normal"))
+        self.assertEqual(self.read("jobs", "4242"), "1 board02\n")
 
     def test_unknown_index_logs_error(self):
         rec = Recorder()
@@ -102,7 +114,7 @@ class MainTest(unittest.TestCase):
                     log_path=log or self.log, config_path=config or self.config)
 
     def test_success_writes_record(self):
-        self.assertEqual(self.call({"SLURM_JOB_ID": "4242"}), 0)
+        self.assertEqual(self.call({"SLURM_JOB_ID": "4242", "SLURM_JOB_PARTITION": "pynq"}), 0)
         with open(os.path.join(self.state, "jobs", "4242")) as f:
             self.assertEqual(f.read(), "1 board02\n")
 
@@ -110,11 +122,14 @@ class MainTest(unittest.TestCase):
         def hang(_id):
             raise subprocess.TimeoutExpired("scontrol", 10)
 
+        env = {"SLURM_JOB_PARTITION": "pynq"}
+
         cases = {
-            "config missing": dict(environ={"SLURM_JOB_ID": "4242"}, config=os.path.join(self.dir, "nope")),
-            "job id unset": dict(environ={}),
-            "job id not a number": dict(environ={"SLURM_JOB_ID": "../x"}),
-            "scontrol hangs": dict(environ={"SLURM_JOB_ID": "4242"}, scontrol=hang),
+            "config missing": dict(environ=dict(env, SLURM_JOB_ID="4242"), config=os.path.join(self.dir, "nope")),
+            "job id unset": dict(environ=env),
+            "job id not a number": dict(environ=dict(env, SLURM_JOB_ID="../x")),
+            "partition unset": dict(environ={"SLURM_JOB_ID": "4242"}),
+            "scontrol hangs": dict(environ=dict(env, SLURM_JOB_ID="4242"), scontrol=hang),
         }
         for name, kwargs in cases.items():
             with self.subTest(name):
