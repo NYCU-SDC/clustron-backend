@@ -242,7 +242,10 @@ def main(environ=os.environ, scontrol=_scontrol, probe=probe_board, log_path=LOG
             return 0
         run(job_id, partition, load_config(config_path), scontrol, probe, log)
     except Exception as e:
-        log("error", "prolog failed", error="{}: {}".format(type(e).__name__, e))
+        error = "{}: {}".format(type(e).__name__, e)
+        if isinstance(e, subprocess.CalledProcessError) and e.stderr:
+            error += ": " + e.stderr.strip()
+        log("error", "prolog failed", error=error)
     return 0
 
 

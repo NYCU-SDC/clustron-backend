@@ -138,6 +138,15 @@ class MainTest(unittest.TestCase):
                 with open(self.log) as f:
                     self.assertIn("level=error", f.read().splitlines()[-1])
 
+    def test_scontrol_error_message_is_logged(self):
+        def fail(_id):
+            raise subprocess.CalledProcessError(1, ["scontrol"], output="",
+                                                stderr="slurm_load_jobs error: Invalid job id specified\n")
+
+        self.assertEqual(self.call({"SLURM_JOB_ID": "4242", "SLURM_JOB_PARTITION": "pynq"}, scontrol=fail), 0)
+        with open(self.log) as f:
+            self.assertIn("Invalid job id specified", f.read())
+
     def test_unwritable_log_goes_to_stderr(self):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
