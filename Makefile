@@ -8,7 +8,7 @@ NC = \033[0m
 LDAP_CERT_DIR ?= .deploy/local/certs
 LDAP_CERT_SANS ?= ldap localhost
 
-.PHONY: all run build test gen gen_ldaps_ca clear slurm-up slurm-down slurm-token
+.PHONY: all run build test test-pynq gen gen_ldaps_ca clear slurm-up slurm-down slurm-token
 
 all: build
 
@@ -37,6 +37,12 @@ build: gen
 test: gen
 	@echo -e ":: $(GREEN)Running tests...$(NC)"
 	@go test -cover ./... && echo -e "==> $(BLUE)All tests passed$(NC)" || (echo -e "==> $(RED)Tests failed$(NC)" && exit 1)
+
+PYNQ_GATEWAY_ROLE := internal/ansible/ansible/roles/pynq_gateway
+
+test-pynq:
+	@echo -e ":: $(GREEN)Running PYNQ gateway script tests...$(NC)"
+	@PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s $(PYNQ_GATEWAY_ROLE)/tests -v && echo -e "==> $(BLUE)All tests passed$(NC)" || (echo -e "==> $(RED)Tests failed$(NC)" && exit 1)
 
 gen:
 	@echo -e ":: $(GREEN)Generating schema and code...$(NC)"
