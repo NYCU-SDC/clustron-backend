@@ -1,16 +1,32 @@
+#!/usr/bin/python3 -I
 """Slurm prolog for the PYNQ gateway.
 
 Binds a job in the PYNQ partition to the board Slurm assigned it (GRES index),
 records the binding for the epilog, and disables the board if it is unreachable.
 
+    <state_dir>/jobs/<jobid>     "<idx> <name>"; at epilog time `scontrol show
+                                 job -d` no longer lists the GRES index
+                                 (measured on Slurm 25.11), so the epilog reads this.
+    <state_dir>/disabled/<idx>   board failed its last probe; removed when it passes.
+
+Always exits 0: a failing prolog makes slurmd drain the gateway, which would
+take every board offline, not just the broken one.
+
 Standard library only.
 """
+import datetime as dt
+import os
 import re
 import socket
+import subprocess
+import sys
+import tempfile
 import time
 from dataclasses import dataclass
 
 CONFIG_PATH = "/etc/pynq/pynq.conf"
+LOG_PATH = "/var/log/slurm/pynq-prolog.log"
+SCONTROL_TIMEOUT_S = 10
 PROBE_HOST = "127.0.0.1"
 REQUIRED_KEYS = ("partition", "state_dir", "probe_timeout_s")
 
@@ -133,3 +149,93 @@ def probe_board(port, timeout, host=PROBE_HOST):
     if not data.startswith(b"SSH-"):
         return "no SSH banner (got {!r})".format(data[:32])
     return None
+
+
+def _logfmt_value(value):
+    text = str(value)
+    if text and not re.search(r'[\s"=]', text):
+        return text
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return '"{}"'.format(escaped)
+
+
+def log_event(path, level, msg, **fields):
+    """Append one logfmt line; fall back to stderr if the log cannot be written."""
+    ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    pairs = [("ts", ts), ("level", level), ("msg", msg)] + list(fields.items())
+    line = " ".join("{}={}".format(k, v if k == "ts" else _logfmt_value(v)) for k, v in pairs)
+    try:
+        with open(path, "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        sys.stderr.write(line + "\n")
+
+
+def _write_atomic(path, text):
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def run(job_id, conf, scontrol, probe, log):
+    """Bind job_id to its board; see the module docstring for the files written."""
+    if not job_id.isdigit():
+        log("error", "SLURM_JOB_ID is not a number")
+        return
+    job = parse_job(scontrol(job_id))
+    if job.partition != conf.partition:
+        return
+    if len(job.gres_idx) != 1:
+        log("error", "expected exactly one pynq board", gres_idx=job.gres_idx)
+        return
+    idx = job.gres_idx[0]
+    board = conf.boards.get(idx)
+    if board is None:
+        log("error", "GRES index has no board in the config", idx=idx)
+        return
+    _write_atomic(os.path.join(conf.state_dir, "jobs", job_id), "{} {}\n".format(idx, board.name))
+    marker = os.path.join(conf.state_dir, "disabled", str(idx))
+    reason = probe(board.port, conf.probe_timeout_s)
+    if reason is None:
+        if os.path.exists(marker):
+            os.unlink(marker)
+            log("info", "board reachable again, re-enabled", board=board.name, idx=idx)
+        else:
+            log("info", "board reachable", board=board.name, idx=idx)
+    else:
+        _write_atomic(marker, reason + "\n")
+        log("warn", "board unreachable, disabled", board=board.name, idx=idx, reason=reason)
+
+
+def _scontrol(job_id):
+    return subprocess.run(["scontrol", "show", "job", "-d", job_id], capture_output=True, text=True,
+                          timeout=SCONTROL_TIMEOUT_S, check=True).stdout
+
+
+def main(environ=os.environ, scontrol=_scontrol, probe=probe_board, log_path=LOG_PATH,
+         config_path=CONFIG_PATH):
+    """Prolog entry point. Returns 0 whatever happens (see module docstring)."""
+    job_id = environ.get("SLURM_JOB_ID", "")
+
+    def log(level, msg, **fields):
+        log_event(log_path, level, msg, job=job_id, **fields)
+
+    try:
+        if not job_id:
+            log("error", "SLURM_JOB_ID is not set")
+            return 0
+        run(job_id, load_config(config_path), scontrol, probe, log)
+    except Exception as e:
+        log("error", "prolog failed", error="{}: {}".format(type(e).__name__, e))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
