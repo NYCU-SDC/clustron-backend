@@ -155,17 +155,21 @@ def _logfmt_value(value):
     text = str(value)
     if text and not re.search(r'[\s"=]', text):
         return text
-    escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
     return '"{}"'.format(escaped)
 
 
 def log_event(path, level, msg, **fields):
-    """Append one logfmt line; fall back to stderr if the log cannot be written."""
+    """Append one logfmt line; fall back to stderr if the log cannot be written.
+
+    O_NOFOLLOW: the log directory belongs to the slurm user, and this runs as root.
+    """
     ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     pairs = [("ts", ts), ("level", level), ("msg", msg)] + list(fields.items())
     line = " ".join("{}={}".format(k, v if k == "ts" else _logfmt_value(v)) for k, v in pairs)
     try:
-        with open(path, "a") as f:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o640)
+        with os.fdopen(fd, "a") as f:
             f.write(line + "\n")
     except OSError:
         sys.stderr.write(line + "\n")

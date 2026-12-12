@@ -159,6 +159,28 @@ class LogEventTest(unittest.TestCase):
             ' level=warn msg="probe failed" job=4242 reason="no \\"SSH\\" banner"') + "$")
         self.assertRegex(lines[1], "^" + ts + " level=info msg=ok$")
 
+    def test_carriage_return_is_escaped(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "prolog.log")
+            log_event(path, "warn", "x", reason="a\r\nb")
+            with open(path, newline="") as f:
+                self.assertIn('reason="a\\r\\nb"\n', f.read())
+
+    def test_does_not_follow_symlinked_log(self):
+        # /var/log/slurm is owned by the slurm user; root must not append through its symlinks.
+        with tempfile.TemporaryDirectory() as d:
+            target = os.path.join(d, "root-owned")
+            with open(target, "w") as f:
+                f.write("keep\n")
+            link = os.path.join(d, "prolog.log")
+            os.symlink(target, link)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                log_event(link, "info", "hello")
+            with open(target) as f:
+                self.assertEqual(f.read(), "keep\n")
+            self.assertIn("msg=hello", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
