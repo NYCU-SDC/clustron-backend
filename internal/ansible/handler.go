@@ -435,7 +435,7 @@ func (h *Handler) UpdatePartitionAllowedGroups(w http.ResponseWriter, r *http.Re
 
 	partitionName := r.PathValue("partition_name")
 
-	// An empty array re-opens the partition to every group.
+	// An empty array closes the partition to everyone but root.
 	groups, err := h.decodeGroupSelections(r)
 	if err != nil {
 		h.problemWriter.WriteError(traceCtx, w, err, logger)
