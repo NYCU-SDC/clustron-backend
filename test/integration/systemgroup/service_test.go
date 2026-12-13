@@ -11,6 +11,7 @@ import (
 	"clustron-backend/internal/setting"
 	sg "clustron-backend/internal/systemgroup"
 	"clustron-backend/internal/systemgroup/mocks"
+	"clustron-backend/internal/user"
 	"clustron-backend/test/integration"
 	dbtestdata "clustron-backend/test/testdata/database"
 
@@ -35,11 +36,12 @@ type fixture struct {
 func newFixture(db sg.DBTX, logger *zap.Logger) fixture {
 	ldapClient := new(mocks.LDAPClient)
 	settings := new(mocks.SettingStore)
+	userService := user.NewService(logger, nil, db, nil)
 	localGroups := new(mocks.LocalGroupStore)
 	localGroups.On("ListLocalGroups", mock.Anything).Return(dockerOnAllNodes, nil)
 
 	return fixture{
-		service:  sg.NewService(logger, sg.New(db), ldapClient, settings, localGroups, nil),
+		service:  sg.NewService(logger, sg.New(db), ldapClient, settings, userService, localGroups, nil),
 		ldap:     ldapClient,
 		settings: settings,
 	}
@@ -70,7 +72,7 @@ func TestSystemGroupService(t *testing.T) {
 
 		f.settings.On("GetLDAPUserInfoByUserID", mock.Anything, user.ID).Return(setting.LDAPUserInfo{Username: "alice"}, nil)
 		f.ldap.On("AddUserToGroup", "docker", "alice").Return(nil)
-		require.NoError(t, f.service.AddMember(ctx, group.ID, user.ID))
+		require.NoError(t, f.service.AddMember(ctx, group.ID, user.Email))
 		members, err := f.service.ListMembers(ctx, group.ID)
 		require.NoError(t, err)
 		require.Len(t, members, 1)
@@ -112,7 +114,7 @@ func TestSystemGroupService(t *testing.T) {
 		group := f.registerDocker(t)
 		f.settings.On("GetLDAPUserInfoByUserID", mock.Anything, user.ID).Return(setting.LDAPUserInfo{}, ldap.ErrUserNotFound)
 
-		err := f.service.AddMember(ctx, group.ID, user.ID)
+		err := f.service.AddMember(ctx, group.ID, user.Email)
 
 		assert.ErrorIs(t, err, internal.ErrUserHasNoLDAPAccount)
 		f.ldap.AssertNotCalled(t, "AddUserToGroup", mock.Anything, mock.Anything)
@@ -125,7 +127,7 @@ func TestSystemGroupService(t *testing.T) {
 		group := f.registerDocker(t)
 		f.settings.On("GetLDAPUserInfoByUserID", mock.Anything, user.ID).Return(setting.LDAPUserInfo{Username: "alice"}, nil).Once()
 		f.ldap.On("AddUserToGroup", "docker", "alice").Return(nil)
-		require.NoError(t, f.service.AddMember(ctx, group.ID, user.ID))
+		require.NoError(t, f.service.AddMember(ctx, group.ID, user.Email))
 		f.settings.On("GetLDAPUserInfoByUserID", mock.Anything, user.ID).Return(setting.LDAPUserInfo{}, ldap.ErrUserNotFound).Once()
 
 		err := f.service.RemoveMember(ctx, group.ID, user.ID)

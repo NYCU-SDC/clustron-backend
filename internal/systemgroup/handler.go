@@ -23,7 +23,7 @@ type Store interface {
 	List(ctx context.Context) ([]SystemGroup, error)
 	Delete(ctx context.Context, id uuid.UUID) error
 	ListMembers(ctx context.Context, id uuid.UUID) ([]Member, error)
-	AddMember(ctx context.Context, id, userID uuid.UUID) error
+	AddMember(ctx context.Context, id uuid.UUID, email string) error
 	RemoveMember(ctx context.Context, id, userID uuid.UUID) error
 }
 
@@ -33,7 +33,7 @@ type RegisterRequest struct {
 }
 
 type AddMemberRequest struct {
-	UserID string `json:"userId" validate:"required,uuid"`
+	Email string `json:"email" validate:"required,email"`
 }
 
 type GIDServersResponse struct {
@@ -222,12 +222,7 @@ func (h *Handler) AddMemberHandler(w http.ResponseWriter, r *http.Request) {
 		h.problemWriter.WriteError(traceCtx, w, err, logger)
 		return
 	}
-	userID, err := handlerutil.ParseUUID(req.UserID)
-	if err != nil {
-		h.problemWriter.WriteError(traceCtx, w, err, logger)
-		return
-	}
-	if err = h.store.AddMember(traceCtx, id, userID); err != nil {
+	if err := h.store.AddMember(traceCtx, id, req.Email); err != nil {
 		h.problemWriter.WriteError(traceCtx, w, err, logger)
 		return
 	}
