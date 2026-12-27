@@ -5,11 +5,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "files"))
-from pynq_hook import Board, Config, log_event, main, run_prolog  # noqa: E402
+from pynq_hook import Board, Config, clean_board, log_event, main, run_epilog, run_prolog  # noqa: E402
 from test_job import ARRAY_2, FORGED, job, output  # noqa: E402
 
 JOB_ON_BOARD1 = output(job(gres_detail=["pynq:1(IDX:1)"]))
@@ -20,16 +21,22 @@ def make_config(state, boards):
 
 
 class Recorder:
-    """Fake probe and log that remember their calls."""
+    """Fake probe, clean and log that remember their calls."""
 
-    def __init__(self, probe_result=None):
+    def __init__(self, probe_result=None, clean_result=None):
         self.probe_result = probe_result
+        self.clean_result = clean_result
+        self.cleans = []
         self.probes = []
         self.events = []
 
     def probe(self, port, timeout):
         self.probes.append((port, timeout))
         return self.probe_result
+
+    def clean(self, board, job_id, conf):
+        self.cleans.append((board.name, job_id))
+        return self.clean_result
 
     def log(self, level, msg, **fields):
         self.events.append((level, msg, fields))
@@ -38,20 +45,21 @@ class Recorder:
         return [e[0] for e in self.events]
 
 
-class PrologTest(unittest.TestCase):
+class StateTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state = os.path.join(tmp.name, "state")
         self.conf = make_config(self.state, {0: Board("board01", 22101), 1: Board("board02", 22102)})
 
-    def run_job(self, rec, job_text=JOB_ON_BOARD1, job_id="4242", partition="pynq"):
-        def scontrol(_id):
-            rec.scontrol_calls += 1
-            return job_text
+    def write(self, *parts, text):
+        os.makedirs(os.path.dirname(self.path(*parts)), exist_ok=True)
+        with open(self.path(*parts), "w") as f:
+            f.write(text)
 
-        rec.scontrol_calls = 0
-        run_prolog(job_id, partition, self.conf, scontrol, rec.probe, rec.log)
+    def files(self):
+        return sorted(os.path.relpath(os.path.join(d, name), self.state)
+                      for d, _, names in os.walk(self.state) for name in names)
 
     def path(self, *parts):
         return os.path.join(self.state, *parts)
@@ -59,6 +67,16 @@ class PrologTest(unittest.TestCase):
     def read(self, *parts):
         with open(self.path(*parts)) as f:
             return f.read()
+
+
+class PrologTest(StateTest):
+    def run_job(self, rec, job_text=JOB_ON_BOARD1, job_id="4242", partition="pynq"):
+        def scontrol(_id):
+            rec.scontrol_calls += 1
+            return job_text
+
+        rec.scontrol_calls = 0
+        run_prolog(job_id, partition, self.conf, scontrol, rec.probe, rec.log)
 
     def test_records_board_and_clears_marker(self):
         os.makedirs(self.path("disabled"))
@@ -123,6 +141,113 @@ class PrologTest(unittest.TestCase):
         self.assertIn("error", rec.levels())
 
 
+class EpilogTest(StateTest):
+    def run_epilog(self, rec, job_id="4242", partition="pynq"):
+        run_epilog(job_id, partition, self.conf, rec.clean, rec.log)
+
+    def test_cleans_the_recorded_board(self):
+        self.write("jobs", "4242", text="1 board02\n")
+        rec = Recorder()
+        self.run_epilog(rec)
+        self.assertEqual(rec.cleans, [("board02", "4242")])
+        self.assertEqual(rec.levels(), ["info"])
+        self.assertEqual(self.files(), [])
+
+    def test_failed_clean_disables_the_board(self):
+        self.write("jobs", "4242", text="1 board02\n")
+        rec = Recorder(clean_result="timed out")
+        self.run_epilog(rec)
+        self.assertEqual(self.files(), ["disabled/1.dirty"])
+        self.assertEqual(self.read("disabled", "1.dirty"), "4242 timed out\n")
+        self.assertEqual(rec.levels(), ["error"])
+
+    def test_job_that_never_reached_its_board_is_not_cleaned(self):
+        # The board was already disabled, so nothing of this job ran there. An
+        # existing dirty marker names the job that still has to be cleaned.
+        for marker, text in (("1.dirty", "41 timed out\n"), ("1.unreachable", "no banner\n")):
+            with self.subTest(marker):
+                self.write("jobs", "4242", text="1 board02\n")
+                self.write("disabled", marker, text=text)
+                rec = Recorder(clean_result="x")
+                self.run_epilog(rec)
+                self.assertEqual(rec.cleans, [])
+                self.assertEqual(self.files(), ["disabled/" + marker])
+                self.assertEqual(self.read("disabled", marker), text)
+                os.unlink(self.path("disabled", marker))
+
+    def test_no_record(self):
+        rec = Recorder()
+        self.run_epilog(rec)
+        self.assertEqual(rec.cleans, [])
+        self.assertEqual(rec.levels(), ["warn"])
+
+    def test_bad_record_raises_and_is_kept(self):
+        for text in ("", "x board02\n", "7 board08\n", "0 board02\n"):
+            with self.subTest(text):
+                self.write("jobs", "4242", text=text)
+                rec = Recorder()
+                with self.assertRaises(ValueError):
+                    self.run_epilog(rec)
+                self.assertEqual(rec.cleans, [])
+                self.assertEqual(self.files(), ["jobs/4242"])
+
+    def test_other_partition_and_bad_job_id(self):
+        rec = Recorder()
+        self.run_epilog(rec, partition="normal")
+        self.assertEqual(rec.events, [])
+        self.run_epilog(rec, job_id="../x")
+        self.assertEqual(rec.levels(), ["error"])
+        self.assertEqual(rec.cleans, [])
+
+
+class CleanBoardTest(unittest.TestCase):
+    """Runs clean_board against a fake ssh that records its arguments."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.conf = make_config(self.dir, {})
+
+    def clean(self, script, timeout=5.0):
+        ssh = os.path.join(self.dir, "ssh")
+        with open(ssh, "w") as f:
+            f.write("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}/args\n{}\n".format(self.dir, script))
+        os.chmod(ssh, 0o755)
+        conf = Config(**dict(vars(self.conf), clean_timeout_s=timeout))
+        return clean_board(Board("board02", 22102), "42", conf, ssh=ssh)
+
+    def test_success_and_command_line(self):
+        self.assertIsNone(self.clean("exit 0"))
+        with open(os.path.join(self.dir, "args")) as f:
+            args = f.read().splitlines()
+        self.assertEqual(args[-2:], ["root@127.0.0.1", "clean 42"])
+        self.assertEqual(args[args.index("-p") + 1], "22102")
+        self.assertEqual(args[args.index("-i") + 1], "/etc/pynq/id_ed25519")
+        for option in ("StrictHostKeyChecking=yes", "HostKeyAlias=board02", "BatchMode=yes",
+                       "UserKnownHostsFile=/etc/pynq/known_hosts"):
+            self.assertIn(option, args)
+
+    def test_agent_exit_codes(self):
+        for code, reason in ((1, "processes"), (2, "directory"), (3, "bitstream"), (64, "refused"), (9, "exit code 9")):
+            with self.subTest(code):
+                self.assertIn(reason, self.clean("exit {}".format(code)))
+
+    def test_ssh_error_message_is_reported_but_not_board_output(self):
+        reason = self.clean('echo forged >&2; echo forged; while [ "$1" != -E ]; do shift; done; '
+                            'echo "Host key verification failed." > "$2"; exit 255')
+        self.assertIn("Host key verification failed.", reason)
+        self.assertNotIn("forged", reason)
+
+    def test_timeout(self):
+        start = time.monotonic()
+        self.assertIn("timed out", self.clean("exec sleep 20", timeout=0.3))
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_ssh_missing(self):
+        self.assertIn("cannot run ssh", clean_board(Board("b", 1), "42", self.conf, ssh=self.dir + "/nope"))
+
+
 class MainTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -134,10 +259,13 @@ class MainTest(unittest.TestCase):
             f.write("partition=pynq\nstate_dir={}\nprobe_timeout_s=5\nssh_key=/k\nknown_hosts=/h\n"
                     "clean_timeout_s=10\nboard.1=board02 22102\n".format(self.state))
         self.log = os.path.join(self.dir, "prolog.log")
+        self.epilog_log = os.path.join(self.dir, "epilog.log")
 
-    def call(self, environ, scontrol=lambda _id: JOB_ON_BOARD1, config=None, log=None):
+    def call(self, environ, scontrol=lambda _id: JOB_ON_BOARD1, config=None, log=None,
+             clean=lambda board, job_id, conf: None):
         environ = dict({"SLURM_SCRIPT_CONTEXT": "prolog_slurmd"}, **environ)
-        return main(environ=environ, scontrol=scontrol, probe=lambda port, timeout: None,
+        return main(environ=environ, scontrol=scontrol, probe=lambda port, timeout: None, clean=clean,
+                    epilog_log=self.epilog_log,
                     prolog_log=log or self.log, config_path=config or self.config)
 
     def test_success_writes_record(self):
@@ -177,6 +305,24 @@ class MainTest(unittest.TestCase):
                 self.assertFalse(os.path.exists(self.state))
                 with open(self.log) as f:
                     self.assertIn("level=error", f.read().splitlines()[-1])
+
+    def test_epilog(self):
+        env = {"SLURM_JOB_ID": "4242", "SLURM_JOB_PARTITION": "pynq"}
+        self.call(env)
+        self.assertEqual(self.call(dict(env, SLURM_SCRIPT_CONTEXT="epilog_slurmd")), 0)
+        self.assertEqual(os.listdir(os.path.join(self.state, "jobs")), [])
+        with open(self.epilog_log) as f:
+            self.assertIn('level=info msg="board cleaned" job=4242 board=board02 idx=1', f.read())
+
+    def test_epilog_returns_zero_on_errors(self):
+        def broken(board, job_id, conf):
+            raise RuntimeError("bug")
+
+        env = {"SLURM_JOB_ID": "4242", "SLURM_JOB_PARTITION": "pynq"}
+        self.call(env)
+        self.assertEqual(self.call(dict(env, SLURM_SCRIPT_CONTEXT="epilog_slurmd"), clean=broken), 0)
+        with open(self.epilog_log) as f:
+            self.assertIn("RuntimeError: bug", f.read())
 
     def test_scontrol_error_message_is_logged(self):
         def fail(_id):
