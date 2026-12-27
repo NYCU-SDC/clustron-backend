@@ -14,7 +14,7 @@ job's design stays loaded and a warning is logged.
 
 Exit codes: 0 clean (also if there was nothing to do), 1 the job's processes
 could not be ended, 2 its directory could not be removed, 3 the blank bitstream
-could not be loaded, 64 command or options refused.
+could not be loaded, 4 an earlier clean is still running, 64 command or options refused.
 
 What the program that starts jobs on the board must do:
   - Run the student's program with `systemd-run --unit=pynq-job-<jobid>`, and
@@ -32,6 +32,7 @@ files elsewhere survive.
 Standard library only; Python 3.8 compatible.
 """
 import argparse
+import fcntl
 import os
 import re
 import signal
@@ -40,6 +41,7 @@ import sys
 import syslog
 import time
 
+LOCK_PATH = "/run/pynq-board-agent.lock"
 JOBS_DIR = "/run/pynq/jobs"
 FPGA_DIR = "/sys/class/fpga_manager/fpga0"
 RUNTIME_UNIT_DIR = "/run/systemd/system"
@@ -187,7 +189,16 @@ def main(argv=None, environ=os.environ):
     if not match:
         log(syslog.LOG_ERR, "refused command {!r}".format(command))
         return 64
-    return clean(match.group(1), args.blank_firmware, args.fpga_dir)
+    # The gateway stops waiting after a while, but that does not end this program. Without the lock, a retry
+    # could succeed first and this one would then blank the FPGA under the next job. Do not wait for the
+    # lock: a waiting clean would have the same problem.
+    with open(LOCK_PATH, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log(syslog.LOG_ERR, "job {}: an earlier clean is still running".format(match.group(1)))
+            return 4
+        return clean(match.group(1), args.blank_firmware, args.fpga_dir)
 
 
 if __name__ == "__main__":

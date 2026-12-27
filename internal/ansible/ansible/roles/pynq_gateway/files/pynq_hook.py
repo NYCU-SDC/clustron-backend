@@ -184,6 +184,7 @@ _AGENT_ERRORS = {
     1: "board could not end the job's processes",
     2: "board could not remove the job's directory",
     3: "board could not load the blank bitstream",
+    4: "an earlier cleanup is still running on the board",
     64: "board agent refused the command or its options",
 }
 

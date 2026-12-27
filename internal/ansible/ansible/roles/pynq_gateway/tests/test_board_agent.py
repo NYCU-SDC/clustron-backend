@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import io
 import os
 import sys
@@ -34,6 +35,7 @@ class MainTest(TempDirTest):
         super().setUp()
         self.clean = self.patch("clean", mock.Mock(return_value=0))
         self.patch("log", mock.Mock())
+        self.lock = self.patch("LOCK_PATH", os.path.join(self.dir, "lock"))
 
     def call(self, command, argv=()):
         return agent.main(list(argv), {} if command is None else {"SSH_ORIGINAL_COMMAND": command})
@@ -50,6 +52,13 @@ class MainTest(TempDirTest):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(self.call("clean 42", ["--blank-frimware", "x"]), 64)
         self.clean.assert_not_called()
+
+    def test_only_one_clean_at_a_time(self):
+        with open(self.lock, "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.assertEqual(self.call("clean 42"), 4)
+        self.clean.assert_not_called()
+        self.assertEqual(self.call("clean 42"), 0)
 
     def test_exit_code_is_passed_on(self):
         self.clean.return_value = 2

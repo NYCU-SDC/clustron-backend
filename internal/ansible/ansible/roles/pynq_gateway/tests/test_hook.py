@@ -266,7 +266,8 @@ class CleanBoardTest(unittest.TestCase):
             self.assertIn(option, args)
 
     def test_agent_exit_codes(self):
-        for code, reason in ((1, "processes"), (2, "directory"), (3, "bitstream"), (64, "refused"), (9, "exit code 9")):
+        for code, reason in ((1, "processes"), (2, "directory"), (3, "bitstream"), (4, "still running"),
+                             (64, "refused"), (9, "exit code 9")):
             with self.subTest(code):
                 self.assertIn(reason, self.clean("exit {}".format(code)))
 
