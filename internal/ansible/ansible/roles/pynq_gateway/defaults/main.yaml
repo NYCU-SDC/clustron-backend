@@ -8,3 +8,10 @@ pynq_boards: []
 pynq_state_dir: /var/lib/pynq
 # Seconds the prolog waits for a board's SSH banner.
 pynq_probe_timeout_s: 5
+# Private key for `ssh root@board "clean <jobid>"`. On the boards it must be bound to the forced
+# command pynq_board_agent.py.
+pynq_ssh_key: /etc/pynq/id_ed25519
+# Boards' host keys, one line per board, listed under the board's name (not its address).
+pynq_known_hosts: /etc/pynq/known_hosts
+# Seconds one board cleanup may take. While an epilog runs, Slurm starts no new job on any board.
+pynq_clean_timeout_s: 10

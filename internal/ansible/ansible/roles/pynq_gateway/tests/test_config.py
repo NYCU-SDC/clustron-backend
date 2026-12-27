@@ -18,13 +18,17 @@ SAMPLE = """\
 partition=pynq
 state_dir=/var/lib/pynq
 probe_timeout_s=5
+ssh_key=/etc/pynq/id_ed25519
+known_hosts=/etc/pynq/known_hosts
+clean_timeout_s=10
 
 board.0=board01 22101
 board.1=board02 22102
 """
 
 EXPECTED = Config("pynq", "/var/lib/pynq", 5.0,
-                  {0: Board("board01", 22101), 1: Board("board02", 22102)})
+                  {0: Board("board01", 22101), 1: Board("board02", 22102)},
+                  "/etc/pynq/id_ed25519", "/etc/pynq/known_hosts", 10.0)
 
 
 class ConfigTest(unittest.TestCase):
@@ -48,6 +52,10 @@ class ConfigTest(unittest.TestCase):
             "duplicate key": SAMPLE + "partition=other\n",
             "line without =": SAMPLE + "garbage\n",
             "zero timeout": SAMPLE.replace("probe_timeout_s=5", "probe_timeout_s=0"),
+            "zero clean timeout": SAMPLE.replace("clean_timeout_s=10", "clean_timeout_s=0"),
+            "endless clean timeout": SAMPLE.replace("clean_timeout_s=10", "clean_timeout_s=inf"),
+            "timeout is not a number": SAMPLE.replace("clean_timeout_s=10", "clean_timeout_s=nan"),
+            "missing ssh_key": SAMPLE.replace("ssh_key=/etc/pynq/id_ed25519\n", ""),
             "unknown key": SAMPLE + "probe_timeout=3\n",
             "non-ASCII digit index": SAMPLE.replace("board.0=", "board.\u00b2="),
             "non-ASCII digit port": SAMPLE.replace("22101", "2210\u00b9"),

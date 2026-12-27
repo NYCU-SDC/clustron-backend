@@ -15,6 +15,10 @@ from test_job import ARRAY_2, FORGED, job, output  # noqa: E402
 JOB_ON_BOARD1 = output(job(gres_detail=["pynq:1(IDX:1)"]))
 
 
+def make_config(state, boards):
+    return Config("pynq", state, 5.0, boards, "/etc/pynq/id_ed25519", "/etc/pynq/known_hosts", 10.0)
+
+
 class Recorder:
     """Fake probe and log that remember their calls."""
 
@@ -39,7 +43,7 @@ class PrologTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state = os.path.join(tmp.name, "state")
-        self.conf = Config("pynq", self.state, 5.0, {0: Board("board01", 22101), 1: Board("board02", 22102)})
+        self.conf = make_config(self.state, {0: Board("board01", 22101), 1: Board("board02", 22102)})
 
     def run_job(self, rec, job_text=JOB_ON_BOARD1, job_id="4242", partition="pynq"):
         def scontrol(_id):
@@ -93,7 +97,7 @@ class PrologTest(unittest.TestCase):
         self.assertEqual(rec.probes, [(22102, 5.0)])
 
     def test_each_array_task_records_its_own_board(self):
-        self.conf = Config("pynq", self.state, 5.0, {1: Board("board02", 22102), 2: Board("board03", 22103)})
+        self.conf = make_config(self.state, {1: Board("board02", 22102), 2: Board("board03", 22103)})
         for job_id in ("2", "3"):
             self.run_job(Recorder(), job_text=ARRAY_2, job_id=job_id)
         self.assertEqual(self.read("jobs", "2"), "2 board03\n")
@@ -127,7 +131,8 @@ class MainTest(unittest.TestCase):
         self.state = os.path.join(self.dir, "state")
         self.config = os.path.join(self.dir, "pynq.conf")
         with open(self.config, "w") as f:
-            f.write("partition=pynq\nstate_dir={}\nprobe_timeout_s=5\nboard.1=board02 22102\n".format(self.state))
+            f.write("partition=pynq\nstate_dir={}\nprobe_timeout_s=5\nssh_key=/k\nknown_hosts=/h\n"
+                    "clean_timeout_s=10\nboard.1=board02 22102\n".format(self.state))
         self.log = os.path.join(self.dir, "prolog.log")
 
     def call(self, environ, scontrol=lambda _id: JOB_ON_BOARD1, config=None, log=None):

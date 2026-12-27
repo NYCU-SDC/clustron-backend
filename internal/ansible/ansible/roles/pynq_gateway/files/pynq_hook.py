@@ -20,6 +20,7 @@ Standard library only.
 """
 import datetime as dt
 import json
+import math
 import os
 import re
 import socket
@@ -33,7 +34,7 @@ CONFIG_PATH = "/etc/pynq/pynq.conf"
 PROLOG_LOG_PATH = "/var/log/slurm/pynq-prolog.log"
 SCONTROL_TIMEOUT_S = 10
 PROBE_HOST = "127.0.0.1"
-REQUIRED_KEYS = ("partition", "state_dir", "probe_timeout_s")
+REQUIRED_KEYS = ("partition", "state_dir", "probe_timeout_s", "ssh_key", "known_hosts", "clean_timeout_s")
 # ASCII only: str.isdigit() also accepts e.g. "²", which int() then rejects.
 _NUMBER_RE = re.compile(r"[0-9]+")
 
@@ -54,6 +55,9 @@ class Config:
     state_dir: str
     probe_timeout_s: float
     boards: dict
+    ssh_key: str
+    known_hosts: str
+    clean_timeout_s: float
 
 
 def _parse_board(path, lineno, value):
@@ -64,6 +68,16 @@ def _parse_board(path, lineno, value):
     if not _NUMBER_RE.fullmatch(port) or not 1 <= int(port) <= 65535:
         raise ConfigError("{}:{}: bad port {!r}".format(path, lineno, port))
     return Board(name, int(port))
+
+
+def _parse_timeout(path, values, key):
+    try:
+        timeout = float(values[key])
+    except ValueError:
+        timeout = 0.0
+    if not 0 < timeout < math.inf:
+        raise ConfigError("{}: {} must be a positive number".format(path, key))
+    return timeout
 
 
 def load_config(path):
@@ -90,13 +104,8 @@ def load_config(path):
     missing = [k for k in REQUIRED_KEYS if k not in values]
     if missing:
         raise ConfigError("{}: missing {}".format(path, ", ".join(missing)))
-    try:
-        timeout = float(values["probe_timeout_s"])
-    except ValueError:
-        timeout = 0.0
-    if timeout <= 0:
-        raise ConfigError("{}: probe_timeout_s must be a positive number".format(path))
-    return Config(values["partition"], values["state_dir"], timeout, boards)
+    return Config(values["partition"], values["state_dir"], _parse_timeout(path, values, "probe_timeout_s"), boards,
+                  values["ssh_key"], values["known_hosts"], _parse_timeout(path, values, "clean_timeout_s"))
 
 
 # One GRES entry list, e.g. gpu:1(IDX:0),pynq:z2:1(IDX:0-1,3)
