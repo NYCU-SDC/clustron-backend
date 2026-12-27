@@ -4,7 +4,7 @@ pynq_partition: pynq
 # port: reverse-tunnel port on the gateway's 127.0.0.1 that reaches the board's sshd.
 # Example: [{name: board01, port: 22101}, {name: board02, port: 22102}]
 pynq_boards: []
-# Holds jobs/<jobid> (board record for the epilog) and disabled/<idx> markers.
+# Holds jobs/<jobid> (board record for the epilog) and disabled/<idx>.* markers.
 pynq_state_dir: /var/lib/pynq
 # Seconds the prolog waits for a board's SSH banner.
 pynq_probe_timeout_s: 5

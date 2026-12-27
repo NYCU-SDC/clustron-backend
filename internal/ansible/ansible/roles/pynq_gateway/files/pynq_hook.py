@@ -11,7 +11,8 @@ records the binding for the epilog, and disables the board if it is unreachable.
     <state_dir>/jobs/<jobid>     "<idx> <name>"; at epilog time `scontrol show
                                  job -d` no longer lists the GRES index
                                  (measured on Slurm 25.11), so the epilog reads this.
-    <state_dir>/disabled/<idx>   board failed its last probe; removed when it passes.
+    <state_dir>/disabled/<idx>.unreachable
+                                 board failed its last probe; removed when it passes.
 
 Always exits 0: a failing hook makes slurmd drain the gateway, which would
 take every board offline, not just the broken one.
@@ -202,6 +203,10 @@ def _write_atomic(path, text):
         raise
 
 
+def _marker(conf, idx, why):
+    return os.path.join(conf.state_dir, "disabled", "{}.{}".format(idx, why))
+
+
 def run_prolog(job_id, partition, conf, scontrol, probe, log):
     """Bind job_id to its board; see the module docstring for the files written.
 
@@ -223,7 +228,7 @@ def run_prolog(job_id, partition, conf, scontrol, probe, log):
         log("error", "GRES index has no board in the config", idx=idx)
         return
     _write_atomic(os.path.join(conf.state_dir, "jobs", job_id), "{} {}\n".format(idx, board.name))
-    marker = os.path.join(conf.state_dir, "disabled", str(idx))
+    marker = _marker(conf, idx, "unreachable")
     reason = probe(board.port, conf.probe_timeout_s)
     if reason is None:
         if os.path.exists(marker):

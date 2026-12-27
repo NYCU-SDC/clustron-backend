@@ -62,17 +62,17 @@ class PrologTest(unittest.TestCase):
 
     def test_records_board_and_clears_marker(self):
         os.makedirs(self.path("disabled"))
-        open(self.path("disabled", "1"), "w").close()
+        open(self.path("disabled", "1.unreachable"), "w").close()
         rec = Recorder(probe_result=None)
         self.run_job(rec)
         self.assertEqual(self.read("jobs", "4242"), "1 board02\n")
-        self.assertFalse(os.path.exists(self.path("disabled", "1")))
+        self.assertFalse(os.path.exists(self.path("disabled", "1.unreachable")))
         self.assertEqual(rec.probes, [(22102, 5.0)])
 
     def test_probe_failure_disables_board(self):
         rec = Recorder(probe_result="no SSH banner")
         self.run_job(rec)
-        self.assertIn("no SSH banner", self.read("disabled", "1"))
+        self.assertIn("no SSH banner", self.read("disabled", "1.unreachable"))
         self.assertEqual(self.read("jobs", "4242"), "1 board02\n")
         self.assertIn("warn", rec.levels())
 
