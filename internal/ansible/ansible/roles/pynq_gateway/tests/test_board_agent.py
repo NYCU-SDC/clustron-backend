@@ -1,0 +1,172 @@
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "files"))
+import pynq_board_agent as agent  # noqa: E402
+
+
+class TempDirTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.realpath(tmp.name)
+
+    def write(self, *parts, text=""):
+        path = os.path.join(self.dir, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def patch(self, name, value):
+        p = mock.patch.object(agent, name, value)
+        self.addCleanup(p.stop)
+        return p.start()
+
+
+class MainTest(TempDirTest):
+    def setUp(self):
+        super().setUp()
+        self.clean = self.patch("clean", mock.Mock(return_value=0))
+        self.patch("log", mock.Mock())
+
+    def call(self, command, argv=()):
+        return agent.main(list(argv), {} if command is None else {"SSH_ORIGINAL_COMMAND": command})
+
+    def test_clean_command(self):
+        self.assertEqual(self.call("clean 42"), 0)
+        self.assertEqual(self.clean.call_args[0][0], "42")
+
+    def test_exit_code_is_passed_on(self):
+        self.clean.return_value = 2
+        self.assertEqual(self.call("clean 42"), 2)
+
+    def test_other_commands_are_refused(self):
+        for command in (None, "", "clean", "clean ../x", "clean 42 43", "clean 42\n", "clean 4\u00b2", "clean -1",
+                        "clean 42;id", "reset", "bash"):
+            with self.subTest(command):
+                self.assertEqual(self.call(command), 64)
+        self.clean.assert_not_called()
+
+
+class BlockUnitTest(TempDirTest):
+    def setUp(self):
+        super().setUp()
+        self.units = self.patch("RUNTIME_UNIT_DIR", os.path.join(self.dir, "units"))
+        self.link = os.path.join(self.units, "pynq-job-42.service")
+
+    def test_masks_the_unit_and_can_repeat(self):
+        for _ in range(2):
+            agent.block_unit("pynq-job-42.service")
+            self.assertEqual(os.readlink(self.link), "/dev/null")
+
+    def test_replaces_a_unit_file_left_by_the_job(self):
+        self.write("units", "pynq-job-42.service", text="[Service]\n")
+        agent.block_unit("pynq-job-42.service")
+        self.assertEqual(os.readlink(self.link), "/dev/null")
+
+
+class JobPidsTest(TempDirTest):
+    def proc(self, pid, cgroup, state="S"):
+        self.write(str(pid), "cgroup", text=cgroup)
+        self.write(str(pid), "stat", text="{} (a) b) {} 1 1".format(pid, state))
+
+    def test_finds_only_live_processes_of_the_unit(self):
+        self.proc(10, "0::/system.slice/pynq-job-42.service\n")
+        self.proc(11, "0::/system.slice/pynq-job-42.service/child\n")
+        self.proc(12, "4:pids:/system.slice/pynq-job-42.service\n1:name=systemd:/system.slice/pynq-job-42.service\n")
+        self.proc(13, "0::/system.slice/pynq-job-42.service\n", state="Z")
+        self.proc(14, "0::/system.slice/pynq-job-421.service\n")
+        self.proc(15, "0::/system.slice/ssh.service\n")
+        self.write("self", "cgroup", text="0::/system.slice/pynq-job-42.service\n")
+        os.makedirs(os.path.join(self.dir, "16"))  # exited while we were reading
+        self.assertEqual(sorted(agent.job_pids("pynq-job-42.service", proc=self.dir)), [10, 11, 12])
+
+
+class RemoveJobDirTest(TempDirTest):
+    def setUp(self):
+        super().setUp()
+        self.jobs = os.path.join(self.dir, "jobs")
+        self.outside = self.write("outside", "keep", text="keep\n")
+
+    def assert_outside_kept(self):
+        with open(self.outside) as f:
+            self.assertEqual(f.read(), "keep\n")
+
+    def test_removes_only_this_job(self):
+        self.write("jobs", "42", "sub", "design.bit")
+        other = self.write("jobs", "43", "design.bit")
+        agent.remove_job_dir(self.jobs, "42")
+        self.assertEqual(os.listdir(self.jobs), ["43"])
+        self.assertTrue(os.path.exists(other))
+
+    def test_nothing_to_remove(self):
+        agent.remove_job_dir(self.jobs, "42")
+
+    def test_symlinks_are_not_followed(self):
+        self.write("jobs", "42", "x")
+        os.symlink(os.path.dirname(self.outside), os.path.join(self.jobs, "42", "dir"))
+        os.symlink(self.outside, os.path.join(self.jobs, "42", "file"))
+        agent.remove_job_dir(self.jobs, "42")
+        self.assert_outside_kept()
+        os.symlink(os.path.dirname(self.outside), os.path.join(self.jobs, "42"))
+        agent.remove_job_dir(self.jobs, "42")
+        self.assertEqual(os.listdir(self.jobs), [])
+        self.assert_outside_kept()
+
+    def test_symlinked_jobs_dir_is_refused(self):
+        self.write("outside", "42", "keep")
+        os.symlink(os.path.dirname(self.outside), self.jobs)
+        with self.assertRaises(OSError):
+            agent.remove_job_dir(self.jobs, "42")
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "outside", "42", "keep")))
+
+    def test_mounts_below(self):
+        mountinfo = self.write("mountinfo", text=(
+            "1 0 0:1 / / rw - ext4 /dev/a rw\n"
+            "2 1 0:2 / /run/pynq/jobs/42/a rw - tmpfs t rw\n"
+            "3 2 0:2 / /run/pynq/jobs/42/a/b\\040c rw - tmpfs t rw\n"
+            "4 1 0:2 / /run/pynq/jobs/421 rw - tmpfs t rw\n"))
+        self.assertEqual(agent.mounts_below("/run/pynq/jobs/42", mountinfo),
+                         ["/run/pynq/jobs/42/a/b c", "/run/pynq/jobs/42/a"])
+
+
+class CleanTest(TempDirTest):
+    def setUp(self):
+        super().setUp()
+        self.patch("log", mock.Mock())
+        self.steps = []
+        self.fail = {}
+        for name in ("block_unit", "stop_unit", "remove_job_dir"):
+            self.patch(name, self.step(name))
+
+    def step(self, name):
+        def call(*args):
+            self.steps.append(name)
+            if name in self.fail:
+                raise self.fail[name]
+        return call
+
+    def test_blocks_the_unit_before_stopping_it(self):
+        self.assertEqual(agent.clean("42"), 0)
+        self.assertEqual(self.steps, ["block_unit", "stop_unit", "remove_job_dir"])
+
+    def test_exit_codes(self):
+        for name, code in (("block_unit", 1), ("stop_unit", 1), ("remove_job_dir", 2)):
+            with self.subTest(name):
+                self.steps.clear()
+                self.fail = {name: OSError("x")}
+                self.assertEqual(agent.clean("42"), code)
+                self.assertEqual(len(self.steps), 3, "a failed step must not skip the others")
+
+    def test_first_failure_decides_the_exit_code(self):
+        self.fail = {"stop_unit": OSError("x"), "remove_job_dir": subprocess.TimeoutExpired("rm", 1)}
+        self.assertEqual(agent.clean("42"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
