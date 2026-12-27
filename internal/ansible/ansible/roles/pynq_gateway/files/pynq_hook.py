@@ -213,7 +213,8 @@ def clean_board(board, job_id, conf, ssh="ssh"):
         if code == 0:
             return None
         if code == 255:
-            return "ssh failed: {}".format(ssh_log.read(200).strip())
+            lines = [line.strip() for line in ssh_log.read(4096).split("\n") if line.strip()]
+            return "ssh failed: {}".format(lines[-1][:200] if lines else "no error message")
         return _AGENT_ERRORS.get(code, "exit code {}".format(code))
 
 

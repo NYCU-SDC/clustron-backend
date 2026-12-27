@@ -276,6 +276,16 @@ class CleanBoardTest(unittest.TestCase):
         self.assertIn("Host key verification failed.", reason)
         self.assertNotIn("forged", reason)
 
+    def test_only_the_last_line_of_ssh_errors_is_reported(self):
+        # A changed host key prints a 12-line banner; the marker file holds one line.
+        script = 'while [ "$1" != -E ]; do shift; done; cat {}/message > "$2"; exit 255'.format(self.dir)
+        for message, expected in (("@@@@\nWARNING\r\nHost key verification failed.\r\n",
+                                   "ssh failed: Host key verification failed."),
+                                  ("", "ssh failed: no error message")):
+            with open(os.path.join(self.dir, "message"), "w") as f:
+                f.write(message)
+            self.assertEqual(self.clean(script), expected)
+
     def test_timeout(self):
         start = time.monotonic()
         self.assertIn("timed out", self.clean("exec sleep 20", timeout=0.3))
