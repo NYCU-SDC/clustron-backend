@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "files"))
-from pynq_prolog import Board, Config, log_event, main, run  # noqa: E402
+from pynq_hook import Board, Config, log_event, main, run_prolog  # noqa: E402
 from test_job import ARRAY_2, FORGED, job, output  # noqa: E402
 
 JOB_ON_BOARD1 = output(job(gres_detail=["pynq:1(IDX:1)"]))
@@ -34,7 +34,7 @@ class Recorder:
         return [e[0] for e in self.events]
 
 
-class RunTest(unittest.TestCase):
+class PrologTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -47,7 +47,7 @@ class RunTest(unittest.TestCase):
             return job_text
 
         rec.scontrol_calls = 0
-        run(job_id, partition, self.conf, scontrol, rec.probe, rec.log)
+        run_prolog(job_id, partition, self.conf, scontrol, rec.probe, rec.log)
 
     def path(self, *parts):
         return os.path.join(self.state, *parts)
@@ -131,8 +131,9 @@ class MainTest(unittest.TestCase):
         self.log = os.path.join(self.dir, "prolog.log")
 
     def call(self, environ, scontrol=lambda _id: JOB_ON_BOARD1, config=None, log=None):
+        environ = dict({"SLURM_SCRIPT_CONTEXT": "prolog_slurmd"}, **environ)
         return main(environ=environ, scontrol=scontrol, probe=lambda port, timeout: None,
-                    log_path=log or self.log, config_path=config or self.config)
+                    prolog_log=log or self.log, config_path=config or self.config)
 
     def test_success_writes_record(self):
         self.assertEqual(self.call({"SLURM_JOB_ID": "4242", "SLURM_JOB_PARTITION": "pynq"}), 0)
@@ -150,6 +151,7 @@ class MainTest(unittest.TestCase):
             "job id unset": dict(environ=env),
             "job id not a number": dict(environ=dict(env, SLURM_JOB_ID="../x")),
             "job id with non-ASCII digit": dict(environ=dict(env, SLURM_JOB_ID="4\u00b2")),
+            "unknown context": dict(environ=dict(env, SLURM_JOB_ID="4242", SLURM_SCRIPT_CONTEXT="x")),
             "partition unset": dict(environ={"SLURM_JOB_ID": "4242"}),
             "scontrol hangs": dict(environ=dict(env, SLURM_JOB_ID="4242"), scontrol=hang),
         }

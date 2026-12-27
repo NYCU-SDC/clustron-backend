@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "files"))
-from pynq_prolog import parse_gres_idx  # noqa: E402
+from pynq_hook import parse_gres_idx  # noqa: E402
 
 # A forged copy of the detail line in scontrol's text output, claiming board 3.
 FORGED = "x\n     Nodes=gateway CPU_IDs=0 Mem=0 GRES=pynq:1(IDX:3)"

@@ -1,7 +1,11 @@
 #!/usr/bin/python3 -I
-"""Slurm prolog for the PYNQ gateway.
+"""Slurm prolog and epilog for the PYNQ gateway.
 
-Binds a job in the PYNQ partition to the board Slurm assigned it (GRES index),
+Point both Prolog= and Epilog= at this file; slurmd says which one it wants in
+SLURM_SCRIPT_CONTEXT. It is one file on purpose: a hook that cannot import a
+shared module would exit non-zero.
+
+Prolog: binds a job in the PYNQ partition to the board Slurm assigned it (GRES index),
 records the binding for the epilog, and disables the board if it is unreachable.
 
     <state_dir>/jobs/<jobid>     "<idx> <name>"; at epilog time `scontrol show
@@ -9,7 +13,7 @@ records the binding for the epilog, and disables the board if it is unreachable.
                                  (measured on Slurm 25.11), so the epilog reads this.
     <state_dir>/disabled/<idx>   board failed its last probe; removed when it passes.
 
-Always exits 0: a failing prolog makes slurmd drain the gateway, which would
+Always exits 0: a failing hook makes slurmd drain the gateway, which would
 take every board offline, not just the broken one.
 
 Standard library only.
@@ -26,7 +30,7 @@ import time
 from dataclasses import dataclass
 
 CONFIG_PATH = "/etc/pynq/pynq.conf"
-LOG_PATH = "/var/log/slurm/pynq-prolog.log"
+PROLOG_LOG_PATH = "/var/log/slurm/pynq-prolog.log"
 SCONTROL_TIMEOUT_S = 10
 PROBE_HOST = "127.0.0.1"
 REQUIRED_KEYS = ("partition", "state_dir", "probe_timeout_s")
@@ -189,7 +193,7 @@ def _write_atomic(path, text):
         raise
 
 
-def run(job_id, partition, conf, scontrol, probe, log):
+def run_prolog(job_id, partition, conf, scontrol, probe, log):
     """Bind job_id to its board; see the module docstring for the files written.
 
     partition must come from slurmd (SLURM_JOB_PARTITION), not from scontrol
@@ -228,25 +232,29 @@ def _scontrol(job_id):
                           timeout=SCONTROL_TIMEOUT_S, check=True).stdout
 
 
-def main(environ=os.environ, scontrol=_scontrol, probe=probe_board, log_path=LOG_PATH,
+def main(environ=os.environ, scontrol=_scontrol, probe=probe_board, prolog_log=PROLOG_LOG_PATH,
          config_path=CONFIG_PATH):
-    """Prolog entry point. Returns 0 whatever happens (see module docstring)."""
+    """Entry point. Returns 0 whatever happens (see module docstring)."""
     job_id = environ.get("SLURM_JOB_ID", "")
     partition = environ.get("SLURM_JOB_PARTITION", "")
+    context = environ.get("SLURM_SCRIPT_CONTEXT", "")
 
     def log(level, msg, **fields):
-        log_event(log_path, level, msg, job=job_id, **fields)
+        log_event(prolog_log, level, msg, job=job_id, **fields)
 
     try:
+        if context != "prolog_slurmd":
+            log("error", "unexpected SLURM_SCRIPT_CONTEXT", context=context)
+            return 0
         if not job_id or not partition:
             log("error", "SLURM_JOB_ID or SLURM_JOB_PARTITION is not set")
             return 0
-        run(job_id, partition, load_config(config_path), scontrol, probe, log)
+        run_prolog(job_id, partition, load_config(config_path), scontrol, probe, log)
     except Exception as e:
         error = "{}: {}".format(type(e).__name__, e)
         if isinstance(e, subprocess.CalledProcessError) and e.stderr:
             error += ": " + e.stderr.strip()
-        log("error", "prolog failed", error=error)
+        log("error", "hook failed", error=error)
     return 0
 
 

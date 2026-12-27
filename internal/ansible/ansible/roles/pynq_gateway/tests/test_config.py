@@ -5,7 +5,7 @@ import unittest
 
 ROLE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROLE_DIR, "files"))
-from pynq_prolog import Board, Config, ConfigError, load_config  # noqa: E402
+from pynq_hook import Board, Config, ConfigError, load_config  # noqa: E402
 
 try:
     import jinja2

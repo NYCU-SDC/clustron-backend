@@ -6,7 +6,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "files"))
-from pynq_prolog import probe_board  # noqa: E402
+from pynq_hook import probe_board  # noqa: E402
 
 
 class FakeBoard:
