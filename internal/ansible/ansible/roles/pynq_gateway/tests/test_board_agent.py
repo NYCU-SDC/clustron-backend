@@ -1,5 +1,6 @@
+import contextlib
+import io
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -45,6 +46,11 @@ class MainTest(TempDirTest):
         self.call("clean 42", ["--blank-firmware", "blank.bin", "--fpga-dir", "/f"])
         self.assertEqual(self.clean.call_args[0], ("42", "blank.bin", "/f"))
 
+    def test_bad_option_is_not_reported_as_a_failed_step(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.call("clean 42", ["--blank-frimware", "x"]), 64)
+        self.clean.assert_not_called()
+
     def test_exit_code_is_passed_on(self):
         self.clean.return_value = 2
         self.assertEqual(self.call("clean 42"), 2)
@@ -78,6 +84,13 @@ class JobPidsTest(TempDirTest):
     def proc(self, pid, cgroup, state="S"):
         self.write(str(pid), "cgroup", text=cgroup)
         self.write(str(pid), "stat", text="{} (a) b) {} 1 1".format(pid, state))
+
+    def test_process_name_cut_inside_a_character(self):
+        # The kernel cuts names at 15 bytes, which can split a multibyte character.
+        self.proc(10, "0::/system.slice/pynq-job-42.service\n")
+        with open(os.path.join(self.dir, "10", "stat"), "wb") as f:
+            f.write(b"10 (" + "a影像處理程式".encode()[:15] + b") S 1 1")
+        self.assertEqual(agent.job_pids("pynq-job-42.service", proc=self.dir), [10])
 
     def test_finds_only_live_processes_of_the_unit(self):
         self.proc(10, "0::/system.slice/pynq-job-42.service\n")
@@ -159,6 +172,34 @@ class LoadFirmwareTest(TempDirTest):
             agent.load_firmware(os.path.join(self.dir, "missing"), "blank.bin")
 
 
+class UnmountTest(TempDirTest):
+    """Fakes umount and the mount table; the real ones need root."""
+
+    def unmount(self, mounts, effects):
+        def run(cmd, **_):
+            for point in effects.get(cmd[-1], ()):
+                if point in mounts:
+                    mounts.remove(point)
+
+        self.patch("mounts_below", lambda path: list(mounts))
+        self.patch("subprocess", mock.Mock(run=run, DEVNULL=None))
+        agent.unmount_below("/j/42")
+
+    def test_unmounting_one_can_remove_others(self):
+        mounts = ["/j/42/a/b", "/j/42/b", "/j/42/a"]
+        self.unmount(mounts, {"/j/42/a/b": ["/j/42/a/b", "/j/42/b"], "/j/42/a": ["/j/42/a"]})
+        self.assertEqual(mounts, [])
+
+    def test_stacked_mounts(self):
+        mounts = ["/j/42/a", "/j/42/a"]
+        self.unmount(mounts, {"/j/42/a": ["/j/42/a"]})
+        self.assertEqual(mounts, [])
+
+    def test_stuck_mount_raises(self):
+        with self.assertRaisesRegex(OSError, "/j/42/a"):
+            self.unmount(["/j/42/a"], {})
+
+
 class CleanTest(TempDirTest):
     def setUp(self):
         super().setUp()
@@ -196,7 +237,7 @@ class CleanTest(TempDirTest):
                 self.assertEqual(len(self.steps), 4, "a failed step must not skip the others")
 
     def test_first_failure_decides_the_exit_code(self):
-        self.fail = {"stop_unit": OSError("x"), "remove_job_dir": subprocess.TimeoutExpired("rm", 1)}
+        self.fail = {"stop_unit": OSError("x"), "remove_job_dir": ValueError("x")}
         self.assertEqual(self.clean(), 1)
 
 

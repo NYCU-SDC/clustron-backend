@@ -14,7 +14,7 @@ job's design stays loaded and a warning is logged.
 
 Exit codes: 0 clean (also if there was nothing to do), 1 the job's processes
 could not be ended, 2 its directory could not be removed, 3 the blank bitstream
-could not be loaded, 64 command refused.
+could not be loaded, 64 command or options refused.
 
 What the program that starts jobs on the board must do:
   - Run the student's program with `systemd-run --unit=pynq-job-<jobid>`, and
@@ -70,9 +70,9 @@ def job_pids(unit, proc="/proc"):
         if not entry.isdigit():
             continue
         try:
-            with open(os.path.join(proc, entry, "cgroup")) as f:
+            with open(os.path.join(proc, entry, "cgroup"), errors="replace") as f:
                 in_unit = any(unit in line.rstrip("\n").split(":", 2)[2].split("/") for line in f)
-            with open(os.path.join(proc, entry, "stat")) as f:
+            with open(os.path.join(proc, entry, "stat"), errors="replace") as f:
                 state = f.read().rsplit(")", 1)[1].split()[0]
         except (OSError, IndexError):
             continue  # the process has exited
@@ -105,12 +105,26 @@ def stop_unit(unit):
 def mounts_below(path, mountinfo="/proc/self/mountinfo"):
     """Mount points at or below path, deepest first."""
     found = []
-    with open(mountinfo) as f:
+    with open(mountinfo, errors="surrogateescape") as f:
         for line in f:
             point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), line.split(" ")[4])
             if point == path or point.startswith(path + "/"):
                 found.append(point)
     return sorted(found, key=len, reverse=True)
+
+
+def unmount_below(path):
+    """Unmount everything at or below path. Raises OSError if a mount stays."""
+    mounts = mounts_below(path)
+    while mounts:
+        for point in mounts:
+            # May fail: with shared propagation, an earlier umount can have removed this one too.
+            subprocess.run(["umount", "--lazy", "--", point], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=STEP_TIMEOUT_S)
+        remaining = mounts_below(path)
+        if len(remaining) >= len(mounts):
+            raise OSError("cannot unmount {}".format(remaining))
+        mounts = remaining
 
 
 def remove_job_dir(jobs_dir, job_id):
@@ -119,9 +133,7 @@ def remove_job_dir(jobs_dir, job_id):
         raise OSError("{} is reached through a symlink".format(jobs_dir))
     path = os.path.join(jobs_dir, job_id)
     # A bind mount of the same filesystem would get past --one-file-system.
-    for point in mounts_below(path):
-        subprocess.run(["umount", "--lazy", "--", point], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=STEP_TIMEOUT_S, check=True)
+    unmount_below(path)
     subprocess.run(["rm", "-rf", "--one-file-system", "--", path], stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=STEP_TIMEOUT_S, check=True)
 
@@ -153,8 +165,8 @@ def clean(job_id, blank_firmware, fpga_dir):
     for failure_code, name, step in steps:
         try:
             step()
-        except (OSError, subprocess.SubprocessError) as e:
-            log(syslog.LOG_ERR, "job {}: {} failed: {}".format(job_id, name, e))
+        except Exception as e:
+            log(syslog.LOG_ERR, "job {}: {} failed: {!r}".format(job_id, name, e))
             code = code or failure_code
     if code == 0:
         log(syslog.LOG_INFO, "job {}: clean".format(job_id))
@@ -165,7 +177,10 @@ def main(argv=None, environ=os.environ):
     ap = argparse.ArgumentParser(prog="pynq-board-agent")
     ap.add_argument("--blank-firmware", metavar="NAME")
     ap.add_argument("--fpga-dir", default=FPGA_DIR)
-    args = ap.parse_args(argv)
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as e:  # argparse exits 2, which would read as "directory not removed"
+        return 64 if e.code else 0
     syslog.openlog("pynq-board-agent", syslog.LOG_PID | syslog.LOG_PERROR, syslog.LOG_DAEMON)
     command = environ.get("SSH_ORIGINAL_COMMAND", "")
     match = _CLEAN_RE.fullmatch(command)
