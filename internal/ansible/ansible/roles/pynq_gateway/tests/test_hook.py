@@ -76,7 +76,7 @@ class PrologTest(StateTest):
             return job_text
 
         rec.scontrol_calls = 0
-        run_prolog(job_id, partition, self.conf, scontrol, rec.probe, rec.log)
+        run_prolog(job_id, partition, self.conf, scontrol, rec.probe, rec.clean, rec.log)
 
     def test_records_board_and_clears_marker(self):
         os.makedirs(self.path("disabled"))
@@ -93,6 +93,43 @@ class PrologTest(StateTest):
         self.assertIn("no SSH banner", self.read("disabled", "1.unreachable"))
         self.assertEqual(self.read("jobs", "4242"), "1 board02\n")
         self.assertIn("warn", rec.levels())
+
+    def test_dirty_board_is_cleaned_for_the_old_job(self):
+        self.write("disabled", "1.dirty", text="41 timed out after 10.0s\n")
+        rec = Recorder()
+        self.run_job(rec)
+        self.assertEqual(rec.cleans, [("board02", "41")])
+        self.assertEqual(self.files(), ["jobs/4242"])
+
+    def test_board_stays_dirty_if_the_retry_fails(self):
+        self.write("disabled", "1.dirty", text="41 timed out after 10.0s\n")
+        rec = Recorder(clean_result="ssh failed: x")
+        self.run_job(rec)
+        self.assertEqual(self.read("disabled", "1.dirty"), "41 timed out after 10.0s\n")
+        self.assertIn("warn", rec.levels())
+
+    def test_answering_board_stays_dirty_until_cleaned(self):
+        self.write("disabled", "1.unreachable", text="x\n")
+        self.write("disabled", "1.dirty", text="41 x\n")
+        self.run_job(Recorder(clean_result="x"))
+        self.assertEqual(self.files(), ["disabled/1.dirty", "jobs/4242"])
+
+    def test_unreachable_dirty_board_is_not_retried(self):
+        self.write("disabled", "1.dirty", text="41 x\n")
+        rec = Recorder(probe_result="no banner")
+        self.run_job(rec)
+        self.assertEqual(rec.cleans, [])
+        self.assertEqual(self.files(), ["disabled/1.dirty", "disabled/1.unreachable", "jobs/4242"])
+
+    def test_unreadable_dirty_marker_is_kept(self):
+        for text in ("", "../x y\n"):
+            with self.subTest(text):
+                self.write("disabled", "1.dirty", text=text)
+                rec = Recorder()
+                self.run_job(rec)
+                self.assertEqual(rec.cleans, [])
+                self.assertIn("error", rec.levels())
+                self.assertTrue(os.path.exists(self.path("disabled", "1.dirty")))
 
     def test_other_partition_does_nothing(self):
         rec = Recorder()

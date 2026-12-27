@@ -19,6 +19,8 @@ pynq_board_agent.py), then deletes jobs/<jobid>.
 
     <state_dir>/disabled/<idx>.dirty
                                  "<jobid> <reason>"; that job could not be cleaned up.
+                                 The next prolog on the board tries again and removes
+                                 the marker once it succeeds.
 
 The program that starts jobs on the boards must not use a board without a
 jobs/<jobid> record or with any disabled/<idx>.* marker. The epilog relies on
@@ -260,7 +262,27 @@ def _marker(conf, idx, why):
     return os.path.join(conf.state_dir, "disabled", "{}.{}".format(idx, why))
 
 
-def run_prolog(job_id, partition, conf, scontrol, probe, log):
+def _retry_clean(idx, board, conf, clean, log):
+    """Clean up after the job named in the dirty marker, if there is one."""
+    marker = _marker(conf, idx, "dirty")
+    try:
+        with open(marker) as f:
+            old_job = f.read().partition(" ")[0]
+    except FileNotFoundError:
+        return
+    if not _NUMBER_RE.fullmatch(old_job):
+        log("error", "dirty marker names no job, board stays disabled", board=board.name, idx=idx)
+        return
+    reason = clean(board, old_job, conf)
+    if reason is None:
+        os.unlink(marker)
+        log("info", "board cleaned, re-enabled", board=board.name, idx=idx, cleaned_job=old_job)
+    else:
+        log("warn", "clean failed again, board stays disabled", board=board.name, idx=idx, cleaned_job=old_job,
+            reason=reason)
+
+
+def run_prolog(job_id, partition, conf, scontrol, probe, clean, log):
     """Bind job_id to its board; see the module docstring for the files written.
 
     partition must come from slurmd (SLURM_JOB_PARTITION), not from scontrol
@@ -289,6 +311,7 @@ def run_prolog(job_id, partition, conf, scontrol, probe, log):
             log("info", "board reachable again, re-enabled", board=board.name, idx=idx)
         else:
             log("info", "board reachable", board=board.name, idx=idx)
+        _retry_clean(idx, board, conf, clean, log)
     else:
         _write_atomic(marker, reason + "\n")
         log("warn", "board unreachable, disabled", board=board.name, idx=idx, reason=reason)
@@ -359,7 +382,7 @@ def main(environ=os.environ, scontrol=_scontrol, probe=probe_board, clean=clean_
         if context == "epilog_slurmd":
             run_epilog(job_id, partition, conf, clean, log)
         else:
-            run_prolog(job_id, partition, conf, scontrol, probe, log)
+            run_prolog(job_id, partition, conf, scontrol, probe, clean, log)
     except Exception as e:
         error = "{}: {}".format(type(e).__name__, e)
         if isinstance(e, subprocess.CalledProcessError) and e.stderr:
