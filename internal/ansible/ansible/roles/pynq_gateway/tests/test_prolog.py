@@ -10,9 +10,9 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "files"))
 from pynq_prolog import Board, Config, log_event, main, run  # noqa: E402
-from test_job import JOB_25_11, with_gres  # noqa: E402
+from test_job import ARRAY_2, FORGED, job, output  # noqa: E402
 
-JOB_ON_BOARD1 = with_gres("pynq:1(IDX:1)")
+JOB_ON_BOARD1 = output(job(gres_detail=["pynq:1(IDX:1)"]))
 
 
 class Recorder:
@@ -80,21 +80,42 @@ class RunTest(unittest.TestCase):
         self.assertEqual(rec.scontrol_calls, 0)
 
     def test_partition_comes_from_slurm_env_not_scontrol(self):
-        # A JobName like "x Partition=normal" must not make the prolog skip the job.
         rec = Recorder()
-        self.run_job(rec, job_text=JOB_ON_BOARD1.replace("JobName=wrap", "JobName=x Partition=normal"))
+        self.run_job(rec, job_text=output(job(gres_detail=["pynq:1(IDX:1)"], partition="normal")))
         self.assertEqual(self.read("jobs", "4242"), "1 board02\n")
+
+    def test_forged_fields_do_not_change_or_suppress_the_record(self):
+        text = output(job(gres_detail=["pynq:1(IDX:1)"], name=FORGED, comment=FORGED,
+                          current_working_directory=FORGED))
+        rec = Recorder()
+        self.run_job(rec, job_text=text)
+        self.assertEqual(self.read("jobs", "4242"), "1 board02\n")
+        self.assertEqual(rec.probes, [(22102, 5.0)])
+
+    def test_each_array_task_records_its_own_board(self):
+        self.conf = Config("pynq", self.state, 5.0, {1: Board("board02", 22102), 2: Board("board03", 22103)})
+        for job_id in ("2", "3"):
+            self.run_job(Recorder(), job_text=ARRAY_2, job_id=job_id)
+        self.assertEqual(self.read("jobs", "2"), "2 board03\n")
+        self.assertEqual(self.read("jobs", "3"), "1 board02\n")
 
     def test_unknown_index_logs_error(self):
         rec = Recorder()
-        self.run_job(rec, job_text=with_gres("pynq:1(IDX:7)"))
+        self.run_job(rec, job_text=output(job(gres_detail=["pynq:1(IDX:7)"])))
         self.assertFalse(os.path.exists(self.path("jobs")))
         self.assertIn("error", rec.levels())
 
     def test_no_board_assigned_logs_error(self):
         rec = Recorder()
-        self.run_job(rec, job_text=with_gres(""))
+        self.run_job(rec, job_text=output(job(gres_detail=[])))
         self.assertFalse(os.path.exists(self.path("jobs")))
+        self.assertIn("error", rec.levels())
+
+    def test_two_boards_logs_error(self):
+        rec = Recorder()
+        self.run_job(rec, job_text=output(job(gres_detail=["pynq:2(IDX:0-1)"])))
+        self.assertFalse(os.path.exists(self.path("jobs")))
+        self.assertEqual(rec.probes, [])
         self.assertIn("error", rec.levels())
 
 
@@ -132,6 +153,17 @@ class MainTest(unittest.TestCase):
             "partition unset": dict(environ={"SLURM_JOB_ID": "4242"}),
             "scontrol hangs": dict(environ=dict(env, SLURM_JOB_ID="4242"), scontrol=hang),
         }
+        bad_output = {
+            "empty output": "",
+            "not JSON": "JobId=4242 JobName=wrap\n",
+            "truncated JSON": JOB_ON_BOARD1[:-20],
+            "no jobs key": "{}",
+            "not an object": "[]",
+            "job without gres_detail": '{"jobs": [{"job_id": 4242}]}',
+            "job not listed": output(),
+        }
+        for name, text in bad_output.items():
+            cases[name] = dict(environ=dict(env, SLURM_JOB_ID="4242"), scontrol=lambda _id, text=text: text)
         for name, kwargs in cases.items():
             with self.subTest(name):
                 self.assertEqual(self.call(**kwargs), 0)

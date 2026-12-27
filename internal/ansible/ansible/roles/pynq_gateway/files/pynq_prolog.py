@@ -15,6 +15,7 @@ take every board offline, not just the broken one.
 Standard library only.
 """
 import datetime as dt
+import json
 import os
 import re
 import socket
@@ -94,11 +95,6 @@ def load_config(path):
     return Config(values["partition"], values["state_dir"], timeout, boards)
 
 
-# The per-node detail line of `scontrol show job -d`, e.g.
-#      Nodes=gateway CPU_IDs=0 Mem=0 GRES=pynq:1(IDX:0)
-# Anchored to a whole line because user-controlled fields (JobName, WorkDir,
-# Comment, ...) are printed unescaped and can contain "GRES=...".
-_DETAIL_RE = re.compile(r"^\s+Nodes=\S+ CPU_IDs=\S+ Mem=\S+ GRES=(\S*)$", re.M)
 # One GRES entry list, e.g. gpu:1(IDX:0),pynq:z2:1(IDX:0-1,3)
 _PYNQ_IDX_RE = re.compile(r"(?:^|,)pynq(?::[^,(]*)?\(IDX:([0-9,-]*)\)")
 
@@ -111,17 +107,18 @@ def _expand_idx(text):
     return result
 
 
-def parse_gres_idx(text):
-    """pynq GRES indices from `scontrol show job -d` output of a one-node job.
+def parse_gres_idx(text, job_id):
+    """pynq GRES indices of job_id from `scontrol show job -d --json` output.
 
-    Raises ValueError if there is more than one detail line: pynq jobs run on
-    the gateway only, so a second line is either unexpected or forged.
+    JSON, not the text output: user-controlled fields (JobName, WorkDir, ...) can
+    contain newlines, so a job could fake text lines. Selecting by job_id matters
+    for job arrays: asking for the array's own id returns every task.
     """
-    details = _DETAIL_RE.findall(text)
-    if len(details) > 1:
-        raise ValueError("expected one node detail line, got {}".format(len(details)))
+    jobs = [j for j in json.loads(text)["jobs"] if j["job_id"] == int(job_id)]
+    if len(jobs) != 1:
+        raise ValueError("expected one job {}, got {}".format(job_id, len(jobs)))
     idx = []
-    for gres in details:
+    for gres in jobs[0]["gres_detail"]:
         for entry in _PYNQ_IDX_RE.findall(gres):
             idx.extend(_expand_idx(entry))
     return idx
@@ -203,7 +200,7 @@ def run(job_id, partition, conf, scontrol, probe, log):
     if not _NUMBER_RE.fullmatch(job_id):
         log("error", "SLURM_JOB_ID is not a number")
         return
-    gres_idx = parse_gres_idx(scontrol(job_id))
+    gres_idx = parse_gres_idx(scontrol(job_id), job_id)
     if len(gres_idx) != 1:
         log("error", "expected exactly one pynq board", gres_idx=gres_idx)
         return
@@ -227,7 +224,7 @@ def run(job_id, partition, conf, scontrol, probe, log):
 
 
 def _scontrol(job_id):
-    return subprocess.run(["scontrol", "show", "job", "-d", job_id], capture_output=True, text=True,
+    return subprocess.run(["scontrol", "show", "job", "-d", "--json", job_id], capture_output=True, text=True,
                           timeout=SCONTROL_TIMEOUT_S, check=True).stdout
 
 
