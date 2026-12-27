@@ -2,6 +2,7 @@
 pynq_partition: pynq
 # One entry per board, in GRES index order (entry 0 = GRES IDX 0).
 # port: reverse-tunnel port on the gateway's 127.0.0.1 that reaches the board's sshd.
+# Before reordering boards, make sure no *.dirty marker is left in pynq_state_dir: it names the index only.
 # Example: [{name: board01, port: 22101}, {name: board02, port: 22102}]
 pynq_boards: []
 # Holds jobs/<jobid> (board record for the epilog) and disabled/<idx>.* markers.

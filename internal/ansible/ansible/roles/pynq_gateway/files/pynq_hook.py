@@ -22,6 +22,10 @@ pynq_board_agent.py), then deletes jobs/<jobid>.
                                  The next prolog on the board tries again and removes
                                  the marker once it succeeds.
 
+A jobs/<jobid> record that outlives its job means the epilog did not finish
+(slurmd died, the config was broken). The next prolog on the board turns it
+into a dirty marker.
+
 The program that starts jobs on the boards must not use a board without a
 jobs/<jobid> record or with any disabled/<idx>.* marker. The epilog relies on
 this: such a job left nothing behind.
@@ -264,6 +268,32 @@ def _marker(conf, idx, why):
     return os.path.join(conf.state_dir, "disabled", "{}.{}".format(idx, why))
 
 
+def _uncleaned_jobs(job_id, idx, board, conf):
+    """Other jobs with a record for this board. Slurm gives a board to a new job only
+    after the old one's epilog, so that epilog did not finish."""
+    jobs = []
+    for name in os.listdir(os.path.dirname(_record(conf, job_id))):
+        if name == job_id or not _NUMBER_RE.fullmatch(name):
+            continue
+        with open(_record(conf, name)) as f:
+            fields = f.read().split()
+        if len(fields) == 2 and (fields[0] == str(idx) or fields[1] == board.name):
+            jobs.append(name)
+    return sorted(jobs, key=int)
+
+
+def _clean_leftovers(job_id, idx, board, conf, clean, log):
+    """Clean up after every earlier job that was not cleaned. Stops at the first failure."""
+    marker = _marker(conf, idx, "dirty")
+    _retry_clean(idx, board, conf, clean, log)
+    for old_job in _uncleaned_jobs(job_id, idx, board, conf):
+        if os.path.exists(marker):
+            return
+        _write_atomic(marker, "{} epilog did not finish\n".format(old_job))
+        os.unlink(_record(conf, old_job))
+        _retry_clean(idx, board, conf, clean, log)
+
+
 def _retry_clean(idx, board, conf, clean, log):
     """Clean up after the job named in the dirty marker, if there is one."""
     marker = _marker(conf, idx, "dirty")
@@ -313,7 +343,7 @@ def run_prolog(job_id, partition, conf, scontrol, probe, clean, log):
             log("info", "board reachable again, re-enabled", board=board.name, idx=idx)
         else:
             log("info", "board reachable", board=board.name, idx=idx)
-        _retry_clean(idx, board, conf, clean, log)
+        _clean_leftovers(job_id, idx, board, conf, clean, log)
     else:
         _write_atomic(marker, reason + "\n")
         log("warn", "board unreachable, disabled", board=board.name, idx=idx, reason=reason)
@@ -349,7 +379,10 @@ def run_epilog(job_id, partition, conf, clean, log):
     if os.path.exists(dirty) or os.path.exists(_marker(conf, idx, "unreachable")):
         log("info", "board was disabled, nothing to clean", board=board.name, idx=idx)
     else:
-        reason = clean(board, job_id, conf)
+        try:
+            reason = clean(board, job_id, conf)
+        except Exception as e:
+            reason = "{}: {}".format(type(e).__name__, e)
         if reason is None:
             log("info", "board cleaned", board=board.name, idx=idx)
         else:

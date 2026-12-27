@@ -131,6 +131,35 @@ class PrologTest(StateTest):
                 self.assertIn("error", rec.levels())
                 self.assertTrue(os.path.exists(self.path("disabled", "1.dirty")))
 
+    def test_job_whose_epilog_did_not_finish_is_cleaned_first(self):
+        # Its record is still there. Match by name too: the board may have moved in the config.
+        for record in ("1 board02\n", "1 old-name\n", "5 board02\n"):
+            with self.subTest(record):
+                self.write("jobs", "41", text=record)
+                rec = Recorder()
+                self.run_job(rec)
+                self.assertEqual(rec.cleans, [("board02", "41")])
+                self.assertEqual(self.files(), ["jobs/4242"])
+
+    def test_failed_clean_of_an_unfinished_job_disables_the_board(self):
+        self.write("jobs", "41", text="1 board02\n")
+        self.write("jobs", "40", text="1 board02\n")
+        rec = Recorder(clean_result="x")
+        self.run_job(rec)
+        self.assertEqual(rec.cleans, [("board02", "40")])
+        self.assertEqual(self.files(), ["disabled/1.dirty", "jobs/41", "jobs/4242"])
+        rec = Recorder()
+        self.run_job(rec)
+        self.assertEqual(rec.cleans, [("board02", "40"), ("board02", "41")])
+        self.assertEqual(self.files(), ["jobs/4242"])
+
+    def test_records_of_other_boards_are_left_alone(self):
+        self.write("jobs", "41", text="0 board01\n")
+        rec = Recorder()
+        self.run_job(rec)
+        self.assertEqual(rec.cleans, [])
+        self.assertEqual(self.files(), ["jobs/41", "jobs/4242"])
+
     def test_other_partition_does_nothing(self):
         rec = Recorder()
         self.run_job(rec, partition="normal")
@@ -197,6 +226,17 @@ class EpilogTest(StateTest):
         self.assertEqual(self.files(), ["disabled/1.dirty"])
         self.assertEqual(self.read("disabled", "1.dirty"), "4242 timed out\n")
         self.assertEqual(rec.levels(), ["error"])
+
+    def test_exception_while_cleaning_disables_the_board(self):
+        def broken(board, job_id, conf):
+            raise OSError("no space left")
+
+        self.write("jobs", "4242", text="1 board02\n")
+        rec = Recorder()
+        rec.clean = broken
+        self.run_epilog(rec)
+        self.assertEqual(self.files(), ["disabled/1.dirty"])
+        self.assertIn("no space left", self.read("disabled", "1.dirty"))
 
     def test_job_that_never_reached_its_board_is_not_cleaned(self):
         # The board was already disabled, so nothing of this job ran there. An
@@ -371,6 +411,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(self.call(dict(env, SLURM_SCRIPT_CONTEXT="epilog_slurmd"), clean=broken), 0)
         with open(self.epilog_log) as f:
             self.assertIn("RuntimeError: bug", f.read())
+        self.assertEqual(os.listdir(os.path.join(self.state, "disabled")), ["1.dirty"])
 
     def test_scontrol_error_message_is_logged(self):
         def fail(_id):
