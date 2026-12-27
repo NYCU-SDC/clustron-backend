@@ -39,7 +39,11 @@ class MainTest(TempDirTest):
 
     def test_clean_command(self):
         self.assertEqual(self.call("clean 42"), 0)
-        self.assertEqual(self.clean.call_args[0][0], "42")
+        self.assertEqual(self.clean.call_args[0], ("42", None, "/sys/class/fpga_manager/fpga0"))
+
+    def test_options_come_from_the_forced_command(self):
+        self.call("clean 42", ["--blank-firmware", "blank.bin", "--fpga-dir", "/f"])
+        self.assertEqual(self.clean.call_args[0], ("42", "blank.bin", "/f"))
 
     def test_exit_code_is_passed_on(self):
         self.clean.return_value = 2
@@ -135,13 +139,33 @@ class RemoveJobDirTest(TempDirTest):
                          ["/run/pynq/jobs/42/a/b c", "/run/pynq/jobs/42/a"])
 
 
+class LoadFirmwareTest(TempDirTest):
+    def test_loads_a_full_bitstream(self):
+        self.write("state", text="operating\n")
+        self.write("flags", text="1\n")
+        self.write("firmware")
+        agent.load_firmware(self.dir, "blank.bin")
+        for name, expected in (("flags", "0"), ("firmware", "blank.bin")):
+            with open(os.path.join(self.dir, name)) as f:
+                self.assertEqual(f.read(), expected)
+
+    def test_state_after_loading_is_checked(self):
+        self.write("state", text="write error\n")
+        with self.assertRaisesRegex(OSError, "write error"):
+            agent.load_firmware(self.dir, "blank.bin")
+
+    def test_no_fpga_manager(self):
+        with self.assertRaises(OSError):
+            agent.load_firmware(os.path.join(self.dir, "missing"), "blank.bin")
+
+
 class CleanTest(TempDirTest):
     def setUp(self):
         super().setUp()
-        self.patch("log", mock.Mock())
+        self.log = self.patch("log", mock.Mock())
         self.steps = []
         self.fail = {}
-        for name in ("block_unit", "stop_unit", "remove_job_dir"):
+        for name in ("block_unit", "stop_unit", "load_firmware", "remove_job_dir"):
             self.patch(name, self.step(name))
 
     def step(self, name):
@@ -151,21 +175,29 @@ class CleanTest(TempDirTest):
                 raise self.fail[name]
         return call
 
-    def test_blocks_the_unit_before_stopping_it(self):
-        self.assertEqual(agent.clean("42"), 0)
+    def clean(self, blank="blank.bin"):
+        return agent.clean("42", blank, "/f")
+
+    def test_order_of_steps(self):
+        self.assertEqual(self.clean(), 0)
+        self.assertEqual(self.steps, ["block_unit", "stop_unit", "load_firmware", "remove_job_dir"])
+
+    def test_without_blank_bitstream_warns_and_succeeds(self):
+        self.assertEqual(self.clean(blank=None), 0)
         self.assertEqual(self.steps, ["block_unit", "stop_unit", "remove_job_dir"])
+        self.assertIn(agent.syslog.LOG_WARNING, [c[0][0] for c in self.log.call_args_list])
 
     def test_exit_codes(self):
-        for name, code in (("block_unit", 1), ("stop_unit", 1), ("remove_job_dir", 2)):
+        for name, code in (("block_unit", 1), ("stop_unit", 1), ("remove_job_dir", 2), ("load_firmware", 3)):
             with self.subTest(name):
                 self.steps.clear()
                 self.fail = {name: OSError("x")}
-                self.assertEqual(agent.clean("42"), code)
-                self.assertEqual(len(self.steps), 3, "a failed step must not skip the others")
+                self.assertEqual(self.clean(), code)
+                self.assertEqual(len(self.steps), 4, "a failed step must not skip the others")
 
     def test_first_failure_decides_the_exit_code(self):
         self.fail = {"stop_unit": OSError("x"), "remove_job_dir": subprocess.TimeoutExpired("rm", 1)}
-        self.assertEqual(agent.clean("42"), 1)
+        self.assertEqual(self.clean(), 1)
 
 
 if __name__ == "__main__":

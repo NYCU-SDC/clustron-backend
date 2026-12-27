@@ -7,9 +7,14 @@
 clean ends everything the job left in its own unit and directory:
     pynq-job-<jobid>.service   blocked from starting again, then killed
     /run/pynq/jobs/<jobid>/    removed; nothing outside it is touched
+and, with --blank-firmware NAME in the forced command, replaces the job's FPGA
+design with /lib/firmware/NAME. NAME is a full, empty XC7Z020 bitstream as a .bin
+made with Vivado; it is not part of this repository. Without the option the
+job's design stays loaded and a warning is logged.
 
 Exit codes: 0 clean (also if there was nothing to do), 1 the job's processes
-could not be ended, 2 its directory could not be removed, 64 command refused.
+could not be ended, 2 its directory could not be removed, 3 the blank bitstream
+could not be loaded, 64 command refused.
 
 What the program that starts jobs on the board must do:
   - Run the student's program with `systemd-run --unit=pynq-job-<jobid>`, and
@@ -36,6 +41,7 @@ import syslog
 import time
 
 JOBS_DIR = "/run/pynq/jobs"
+FPGA_DIR = "/sys/class/fpga_manager/fpga0"
 RUNTIME_UNIT_DIR = "/run/systemd/system"
 STEP_TIMEOUT_S = 3
 # Job ids come from Slurm; [0-9] because \d also accepts non-ASCII digits.
@@ -120,14 +126,29 @@ def remove_job_dir(jobs_dir, job_id):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=STEP_TIMEOUT_S, check=True)
 
 
-def clean(job_id):
+def load_firmware(fpga_dir, name):
+    """Load a full bitstream from /lib/firmware through the Linux fpga_manager (linux-xlnx sysfs files)."""
+    for attribute, value in (("flags", "0"), ("firmware", name)):
+        with open(os.path.join(fpga_dir, attribute), "w") as f:
+            f.write(value)
+    with open(os.path.join(fpga_dir, "state")) as f:
+        state = f.read().strip()
+    if state != "operating":
+        raise OSError("fpga_manager state is {!r}".format(state))
+
+
+def clean(job_id, blank_firmware, fpga_dir):
     """Run every step even if one fails; the first failure decides the exit code."""
     unit = "pynq-job-{}.service".format(job_id)
     steps = [
         (1, "block unit", lambda: block_unit(unit)),
         (1, "stop processes", lambda: stop_unit(unit)),
-        (2, "remove directory", lambda: remove_job_dir(JOBS_DIR, job_id)),
     ]
+    if blank_firmware:
+        steps.append((3, "load blank bitstream", lambda: load_firmware(fpga_dir, blank_firmware)))
+    else:
+        log(syslog.LOG_WARNING, "job {}: no --blank-firmware, its FPGA design stays loaded".format(job_id))
+    steps.append((2, "remove directory", lambda: remove_job_dir(JOBS_DIR, job_id)))
     code = 0
     for failure_code, name, step in steps:
         try:
@@ -142,14 +163,16 @@ def clean(job_id):
 
 def main(argv=None, environ=os.environ):
     ap = argparse.ArgumentParser(prog="pynq-board-agent")
-    ap.parse_args(argv)
+    ap.add_argument("--blank-firmware", metavar="NAME")
+    ap.add_argument("--fpga-dir", default=FPGA_DIR)
+    args = ap.parse_args(argv)
     syslog.openlog("pynq-board-agent", syslog.LOG_PID | syslog.LOG_PERROR, syslog.LOG_DAEMON)
     command = environ.get("SSH_ORIGINAL_COMMAND", "")
     match = _CLEAN_RE.fullmatch(command)
     if not match:
         log(syslog.LOG_ERR, "refused command {!r}".format(command))
         return 64
-    return clean(match.group(1))
+    return clean(match.group(1), args.blank_firmware, args.fpga_dir)
 
 
 if __name__ == "__main__":
