@@ -1,0 +1,11 @@
+# Managed by Ansible (role pynq_gateway). Do not edit.
+partition={{ pynq_partition }}
+state_dir={{ pynq_state_dir }}
+probe_timeout_s={{ pynq_probe_timeout_s }}
+ssh_key={{ pynq_ssh_key }}
+known_hosts={{ pynq_known_hosts }}
+clean_timeout_s={{ pynq_clean_timeout_s }}
+
+{% for board in pynq_boards %}
+board.{{ loop.index0 }}={{ board.name }} {{ board.port }}
+{% endfor %}
